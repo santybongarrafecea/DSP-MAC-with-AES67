@@ -26,6 +26,19 @@ class Servo {
 
   enum class Result { Accepted, Outlier, Reset };
 
+  // Copia del modelo para usar desde otro hilo (por ejemplo el de audio).
+  struct Model {
+    bool valid = false;
+    int64_t t0 = 0, y0 = 0;
+    double t_mean = 0, intercept = 0, slope = 0;
+    int64_t offset_at(int64_t local_ns) const;
+    // Tiempo del master correspondiente a un instante local.
+    int64_t master_at(int64_t local_ns) const { return local_ns - offset_at(local_ns); }
+    // Instante local en el que el master marca master_ns (inversa aproximada).
+    int64_t local_at(int64_t master_ns) const;
+  };
+  Model model() const;
+
   Servo() : Servo(Config{}) {}
   explicit Servo(Config cfg) : cfg_(cfg) {}
 

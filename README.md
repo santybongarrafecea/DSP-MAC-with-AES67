@@ -7,7 +7,12 @@ Ethernet de la Mac.
 El diseño completo, las alternativas evaluadas y las estimaciones de latencia están en el
 documento de arquitectura del proyecto.
 
-## Estado: fase 1, reloj PTP
+## Estado
+
+- Fase 1, reloj PTP: lista (probada con master simulado; falta probar con la CL5).
+- Fase 2, audio AES67 16x16: lista (probada de punta a punta en red local; falta probar con la CL5).
+
+## Fase 1: reloj PTP
 
 Esta fase engancha la Mac al reloj PTPv2 de la consola. Sin esto no se puede mandar ni
 recibir AES67, porque cada paquete de audio lleva un timestamp en ese reloj.
@@ -70,8 +75,58 @@ python3 tools/fake_master.py --iface-ip <ip de en0>
 
 El master de prueba usa timestamps de Python, así que su jitter es peor que el de la consola.
 
+## Fase 2: audio AES67
+
+- `src/aes67/`: RTP, muestras L24, SDP, SAP y el buffer de recepción, que ubica cada paquete
+  según su timestamp (el orden de llegada no importa) y completa con silencio lo que falta.
+- `src/engine/aes67_engine.*`: el motor. Un hilo de tiempo real despierta cada 1 ms al ritmo
+  del reloj PTP, lee 48 muestras de cada flujo de entrada, llama al procesamiento y envía
+  los flujos de salida. Las salidas se anuncian por SAP, así que aparecen en Dante Controller.
+- `src/engine/discovery.*`: busca flujos AES67 anunciados en la red.
+- `tools/aes67-sapls`: lista los flujos AES67 de la red.
+- `tools/aes67-dsp`: el host sin plugins todavía: pasa las entradas a las salidas con
+  ganancia, o genera un tono de prueba.
+
+Latencia del sistema con los valores por defecto: buffer de recepción 2,5 ms + bloque 1 ms +
+recepción de Dante 2 ms = 5,5 ms. Con `--link-offset-ms 1.5` baja a 4,5 ms si la red
+y la Mac lo aguantan (mirar que "faltan" y "tarde" queden en cero).
+
+### Probar con la CL5
+
+1. En la CL5, por Dante Controller: activar AES67 y crear dos flujos multicast de transmisión
+   marcados como "AES67", de 8 canales cada uno (por ejemplo, las salidas que se quieren procesar).
+2. Ver qué flujos aparecen en la Mac:
+
+```sh
+./build/aes67-sapls --iface en0
+```
+
+3. Correr el DSP con esos dos flujos (alcanza con una parte del nombre):
+
+```sh
+./build/aes67-dsp --iface en0 --rx "<nombre flujo 1>" --rx "<nombre flujo 2>"
+```
+
+4. En Dante Controller van a aparecer "MacDSP 1-8" y "MacDSP 9-16" como flujos AES67:
+   suscribirlos a las entradas de la CL5.
+
+Para probar solo la salida, sin entradas: `./build/aes67-dsp --iface en0 --tone 1000`
+genera un tono de 1 kHz a -12 dBFS en las 16 salidas.
+
+### Sin consola
+
+Con el master de prueba corriendo, en tres terminales de la misma Mac:
+
+```sh
+python3 tools/fake_master.py --iface-ip <ip de en0>
+./build/aes67-dsp --iface en0 --multicast-loop --tone 1000 --tx-name Tono --tx-group 239.69.1.101
+./build/aes67-dsp --iface en0 --multicast-loop --rx "Tono 1-8" --rx "Tono 9-16" --tx-group 239.69.1.201
+```
+
+El segundo debe mostrar pico de -12 dBFS y "faltan 0 muestras".
+
 ## Próximas fases
 
-2. Recepción y envío RTP L24 de 8 canales por flujo (2 flujos por sentido para 16x16) y
-   anuncios SAP, dentro del host.
-3. Host de plugins VST3/AU y pruebas de horas sin clicks, con medición de latencia.
+3. Host de plugins (AU y VST3, para usar Waves) dentro del motor, y pruebas de horas sin
+   clicks con medición de latencia real.
+4. Servidor de control por WebSocket y UI web.

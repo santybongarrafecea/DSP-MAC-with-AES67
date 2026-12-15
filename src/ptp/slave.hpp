@@ -58,6 +58,7 @@ class Slave {
   Status status() const;
   // Convierte un instante local a tiempo PTP del master (ns). Falso si no hay estimación.
   bool to_master_time(int64_t local_ns, int64_t& master_ns) const;
+  Servo::Model clock_model() const { return servo_.model(); }
 
  private:
   struct Foreign {

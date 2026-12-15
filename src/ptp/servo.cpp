@@ -82,10 +82,29 @@ void Servo::fit() {
   sigma_ns_ = 1.4826 * abs_res[abs_res.size() / 2];
 }
 
-int64_t Servo::offset_at(int64_t local_ns) const {
-  if (samples_.empty()) return 0;
-  const double t = static_cast<double>(local_ns - t0_);
-  return y0_ + static_cast<int64_t>(std::llround(predict(t)));
+int64_t Servo::offset_at(int64_t local_ns) const { return model().offset_at(local_ns); }
+
+Servo::Model Servo::model() const {
+  Model m;
+  m.valid = has_estimate();
+  m.t0 = t0_;
+  m.y0 = y0_;
+  m.t_mean = t_mean_;
+  m.intercept = intercept_;
+  m.slope = slope_;
+  return m;
+}
+
+int64_t Servo::Model::offset_at(int64_t local_ns) const {
+  const double t = static_cast<double>(local_ns - t0);
+  return y0 + static_cast<int64_t>(std::llround(intercept + slope * (t - t_mean)));
+}
+
+int64_t Servo::Model::local_at(int64_t master_ns) const {
+  // local = master + offset(local); dos iteraciones alcanzan (la pendiente es ~1e-5).
+  int64_t local = master_ns + offset_at(master_ns + y0);
+  local = master_ns + offset_at(local);
+  return master_ns + offset_at(local);
 }
 
 }  // namespace dspaes::ptp
