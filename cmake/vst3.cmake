@@ -79,7 +79,7 @@ set_target_properties(vst3_hosting PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(vst3_hosting PRIVATE -w)
 
 # Plugin VST3 mínimo para los tests (ganancia con latencia declarada).
-function(dsp_add_test_vst3 name src)
+function(dsp_add_test_vst3 name src outdir)
   add_library(${name} MODULE
     ${src}
     ${VST3_BASE_SOURCES}
@@ -93,12 +93,12 @@ function(dsp_add_test_vst3 name src)
     ${VST3_SDK}/public.sdk/source/main/moduleinit.cpp)
   dsp_vst3_target_setup(${name})
   target_compile_options(${name} PRIVATE -w)
-  set(bundle ${CMAKE_BINARY_DIR}/test-vst3/${name}.vst3)
+  set(bundle ${outdir}/${name}.vst3)
   if(APPLE)
     target_sources(${name} PRIVATE ${VST3_SDK}/public.sdk/source/main/macmain.cpp)
     set_target_properties(${name} PROPERTIES
       BUNDLE TRUE BUNDLE_EXTENSION vst3
-      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test-vst3
+      LIBRARY_OUTPUT_DIRECTORY ${outdir}
       MACOSX_BUNDLE_BUNDLE_NAME ${name})
   else()
     target_sources(${name} PRIVATE ${VST3_SDK}/public.sdk/source/main/linuxmain.cpp)

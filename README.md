@@ -162,9 +162,13 @@ Al arrancar se buscan los plugins instalados, como hace un DAW:
   `/usr/lib/vst3`) y las que se agreguen con `--vst3-path`.
 - Los nombres se muestran completos, sin "Mono"/"Stereo"; el motor elige la variante
   según el canal. Si un plugin existe en AU y VST3, aparecen los dos con su etiqueta.
-- A diferencia de Logic, no se valida cada plugin de antemano: uno que falla al cargar deja
-  el slot vacío y muestra el error. Uno que se cuelga al buscarlo puede cerrar el programa;
-  en ese caso, `--no-plugin-scan` arranca solo con los procesadores propios.
+- Cada VST3 se carga en un proceso aparte, con tiempo límite (20 s, `--scan-timeout`). Si
+  uno se cuelga o se cae, se saltea y aparece en la consola y al final de la lista de
+  plugins de la UI. El programa principal no carga ningún plugin hasta que lo insertás.
+- El resultado se guarda en un caché (`~/Library/Caches/dsp-aes67/plugin-scan.json`), así el
+  siguiente arranque es inmediato y solo se escanean los plugins nuevos o actualizados.
+  `--rescan-plugins` vuelve a escanear todo; `--no-plugin-scan` arranca solo con los
+  procesadores propios.
 
 Waves necesita la licencia activada en Waves Central en la misma Mac.
 

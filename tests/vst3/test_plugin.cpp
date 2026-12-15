@@ -4,8 +4,24 @@
 #include "public.sdk/source/main/pluginfactory.h"
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 
+#include <csignal>
+#include <thread>
+
 using namespace Steinberg;
 using namespace Steinberg::Vst;
+
+// Variantes rotas para probar el escáner: una se cuelga al cargarse y otra se cae.
+#if defined(DSP_TEST_HANG)
+static struct Hang {
+  Hang() {
+    for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+  }
+} g_hang;
+#elif defined(DSP_TEST_CRASH)
+static struct Crash {
+  Crash() { std::raise(SIGSEGV); }
+} g_crash;
+#endif
 
 namespace {
 const FUID kUid(0x5D1E3A10, 0x2B6C4F7A, 0x9E0D8C11, 0x44A7B3C2);

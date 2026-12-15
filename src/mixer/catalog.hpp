@@ -31,7 +31,10 @@ struct Vst3Found {
 };
 std::vector<CatalogEntry> build_vst3_catalog(const std::vector<Vst3Found>& found);
 
-// Catálogo del sistema: procesadores propios, Audio Units (macOS) y VST3 (si se compiló con
+// Procesadores propios + Audio Units (macOS) + los VST3 ya escaneados (sin cargar nada).
+std::vector<CatalogEntry> catalog_with(const std::vector<Vst3Found>& vst3);
+
+// Catálogo del sistema (escanea VST3 en este mismo proceso; solo para tests): procesadores propios, Audio Units (macOS) y VST3 (si se compiló con
 // VST3). Los errores de plugins que no cargan van a errors.
 std::vector<CatalogEntry> system_catalog(const std::vector<std::string>& extra_vst3_dirs = {},
                                          std::vector<std::string>* errors = nullptr);

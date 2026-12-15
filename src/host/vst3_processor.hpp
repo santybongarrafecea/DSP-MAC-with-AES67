@@ -24,6 +24,13 @@ struct Vst3Info {
 std::vector<Vst3Info> scan_vst3(const std::vector<std::string>& extra_dirs,
                                 std::vector<std::string>* errors = nullptr);
 
+// Solo lista las carpetas .vst3 (sin cargarlas).
+std::vector<std::string> list_vst3_bundles(const std::vector<std::string>& extra_dirs);
+
+// Carga un .vst3 en este proceso y lee sus efectos. Se usa desde el proceso hijo del
+// escáner: si el plugin se cuelga o se cae, no afecta al programa principal.
+bool scan_vst3_bundle(const std::string& path, std::vector<Vst3Info>& out, std::string& error);
+
 class Vst3Processor : public Processor {
  public:
   static std::unique_ptr<Processor> create(const std::string& path, const std::string& cid,

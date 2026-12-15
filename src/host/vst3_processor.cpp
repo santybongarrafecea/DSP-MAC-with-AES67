@@ -2,6 +2,7 @@
 
 #include "host/vst3_processor.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <filesystem>
@@ -334,25 +335,33 @@ class Vst3Impl : public Processor {
 
 }  // namespace
 
-std::vector<Vst3Info> scan_vst3(const std::vector<std::string>& extra_dirs,
-                                std::vector<std::string>* errors) {
+std::vector<std::string> list_vst3_bundles(const std::vector<std::string>& extra_dirs) {
   std::vector<std::string> paths = VST3::Hosting::Module::getModulePaths();
   for (const auto& d : extra_dirs) find_bundles(d, paths);
+  std::sort(paths.begin(), paths.end());
+  paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+  return paths;
+}
+
+bool scan_vst3_bundle(const std::string& path, std::vector<Vst3Info>& out, std::string& error) {
+  auto m = load_module(path, error);
+  if (!m) return false;
+  for (const auto& ci : m->getFactory().classInfos()) {
+    if (ci.category() != kVstAudioEffectClass) continue;
+    bool instrument = false;
+    for (const auto& s : ci.subCategories()) instrument |= s == "Instrument";
+    if (instrument) continue;
+    out.push_back({path, ci.ID().toString(), ci.name(), ci.vendor()});
+  }
+  return true;
+}
+
+std::vector<Vst3Info> scan_vst3(const std::vector<std::string>& extra_dirs,
+                                std::vector<std::string>* errors) {
   std::vector<Vst3Info> out;
-  for (const auto& path : paths) {
+  for (const auto& path : list_vst3_bundles(extra_dirs)) {
     std::string err;
-    auto m = load_module(path, err);
-    if (!m) {
-      if (errors) errors->push_back(path + ": " + err);
-      continue;
-    }
-    for (const auto& ci : m->getFactory().classInfos()) {
-      if (ci.category() != kVstAudioEffectClass) continue;
-      bool instrument = false;
-      for (const auto& s : ci.subCategories()) instrument |= s == "Instrument";
-      if (instrument) continue;
-      out.push_back({path, ci.ID().toString(), ci.name(), ci.vendor()});
-    }
+    if (!scan_vst3_bundle(path, out, err) && errors) errors->push_back(path + ": " + err);
   }
   return out;
 }

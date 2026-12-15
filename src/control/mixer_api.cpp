@@ -115,6 +115,15 @@ std::string MixerApi::catalog_message() const {
     arr.push_back(o);
   }
   j["plugins"] = arr;
+  Json failed = Json::array();
+  for (const auto& [path, reason] : failed_) {
+    Json o = Json::object();
+    o["path"] = path;
+    o["name"] = path.substr(path.find_last_of('/') + 1);
+    o["reason"] = reason;
+    failed.push_back(o);
+  }
+  j["failed"] = failed;
   return j.dump();
 }
 

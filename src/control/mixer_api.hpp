@@ -37,6 +37,8 @@ class MixerApi {
   void set_info(util::Json info) { info_ = std::move(info); }  // block, tasa, etc.
   // Archivo de estado: se carga al arrancar y se guarda después de cada cambio.
   void set_state_file(std::string path) { state_file_ = std::move(path); }
+  // Plugins que no se pudieron escanear (ruta y motivo), para mostrarlos en la UI.
+  void set_failed_plugins(std::vector<std::pair<std::string, std::string>> f) { failed_ = std::move(f); }
 
   // Ejecuta un comando. Devuelve la respuesta para el cliente que lo mandó (puede estar
   // vacía) y pone changed = true si hay que difundir el estado nuevo.
@@ -59,6 +61,7 @@ class MixerApi {
   std::vector<std::string> input_labels_;
   util::Json info_;
   std::string state_file_;
+  std::vector<std::pair<std::string, std::string>> failed_;
   struct Scene {
     std::string name;
     util::Json snap;

@@ -26,6 +26,7 @@ add_library(aes67_ptp
   src/control/mixer_api.cpp
   src/mixer/catalog.cpp
   src/mixer/mixer.cpp
+  src/host/plugin_scanner.cpp
 )
 if(APPLE)
   target_sources(aes67_ptp PRIVATE src/host/au_processor.cpp)
@@ -72,7 +73,17 @@ foreach(t test_messages test_servo test_slave test_aes67 test_rack test_control)
 endforeach()
 
 if(DSP_WITH_VST3)
-  dsp_add_test_vst3(DspTestGain tests/vst3/test_plugin.cpp)
+  dsp_add_test_vst3(DspTestGain tests/vst3/test_plugin.cpp ${CMAKE_BINARY_DIR}/test-vst3)
+  dsp_add_test_vst3(DspTestHang tests/vst3/test_plugin.cpp ${CMAKE_BINARY_DIR}/test-vst3-bad)
+  target_compile_definitions(DspTestHang PRIVATE DSP_TEST_HANG=1)
+  dsp_add_test_vst3(DspTestCrash tests/vst3/test_plugin.cpp ${CMAKE_BINARY_DIR}/test-vst3-bad)
+  target_compile_definitions(DspTestCrash PRIVATE DSP_TEST_CRASH=1)
+  add_executable(test_scanner tests/test_scanner.cpp)
+  target_link_libraries(test_scanner PRIVATE aes67_ptp)
+  target_compile_definitions(test_scanner PRIVATE TEST_VST3_DIR="${CMAKE_BINARY_DIR}/test-vst3"
+                             TEST_VST3_BAD_DIR="${CMAKE_BINARY_DIR}/test-vst3-bad")
+  add_dependencies(test_scanner DspTestGain DspTestHang DspTestCrash)
+  add_test(NAME test_scanner COMMAND test_scanner)
   add_executable(test_vst3 tests/test_vst3.cpp)
   target_link_libraries(test_vst3 PRIVATE aes67_ptp)
   target_compile_definitions(test_vst3 PRIVATE TEST_VST3_DIR="${CMAKE_BINARY_DIR}/test-vst3")

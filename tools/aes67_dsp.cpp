@@ -24,6 +24,7 @@
 #include "demo_plugins.hpp"
 #include "engine/aes67_engine.hpp"
 #include "engine/discovery.hpp"
+#include "host/plugin_scanner.hpp"
 #include "mixer/mixer.hpp"
 #include "net/local_clock.hpp"
 
@@ -42,6 +43,7 @@ void usage() {
                "               [--discover-seconds 35] [--duration <s>] [--multicast-loop]\n"
                "               [--http-port 8080] [--http-bind 0.0.0.0] [--state mixer.json]\n"
                "               [--demo-plugins] [--vst3-path <carpeta>]... [--no-plugin-scan]\n"
+               "               [--rescan-plugins] [--scan-timeout 20] [--plugin-cache <archivo>]\n"
                "       aes67-dsp --demo [--http-port 8080] [--state mixer.json]\n");
 }
 
@@ -60,11 +62,17 @@ void demo_inputs(std::vector<std::vector<float>>& in, uint64_t t0, uint32_t fram
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Modo escáner: el programa se relanza a sí mismo para cargar cada plugin aparte.
+  int child_code = 0;
+  if (host::run_scan_child_if_requested(argc, argv, &child_code)) return child_code;
+
   engine::EngineConfig cfg;
   std::vector<std::string> rx_names, rx_sdp_files;
   std::string state_file, http_bind = "0.0.0.0";
   int http_port = 8080;
-  bool demo = false, demo_plugins = false, plugin_scan = true;
+  bool demo = false, demo_plugins = false, plugin_scan = true, rescan = false;
+  double scan_timeout = 20;
+  std::string scan_cache = host::default_scan_cache_path();
   std::vector<std::string> vst3_paths;
   double link_ms = 2.5, tone_hz = 0, discover_s = 35, duration_s = 0;
   for (int i = 1; i < argc; ++i) {
@@ -88,6 +96,9 @@ int main(int argc, char** argv) {
     else if (a == "--demo-plugins") demo_plugins = true;
     else if (a == "--vst3-path") vst3_paths.push_back(val());
     else if (a == "--no-plugin-scan") plugin_scan = false;
+    else if (a == "--rescan-plugins") rescan = true;
+    else if (a == "--scan-timeout") scan_timeout = std::atof(val().c_str());
+    else if (a == "--plugin-cache") scan_cache = val();
     else {
       usage();
       return 2;
@@ -164,12 +175,32 @@ int main(int argc, char** argv) {
   const int inputs = int(input_labels.size());
   mixer::Mixer mix(strips, inputs, 48000.0, 64);
   std::vector<mixer::CatalogEntry> catalog;
+  std::vector<std::pair<std::string, std::string>> failed_plugins;
   if (plugin_scan) {
-    std::printf("Buscando plugins (AU y VST3)...\n");
+    // Cada VST3 se carga en un proceso aparte con tiempo límite: uno que se cuelga o se cae
+    // se saltea y no frena el arranque. Los AU solo se listan (no se cargan).
+    host::ScanOptions so;
+    so.self_exe = host::self_executable_path(argv[0]);
+    so.extra_dirs = vst3_paths;
+    so.cache_file = scan_cache;
+    so.rescan = rescan;
+    so.timeout_s = scan_timeout;
+    so.progress = [](const std::string& path, int done, int total) {
+      std::printf("  [%d/%d] %s\n", done, total, path.substr(path.find_last_of('/') + 1).c_str());
+      std::fflush(stdout);
+    };
+    std::printf("Buscando plugins VST3...\n");
     std::fflush(stdout);
-    std::vector<std::string> scan_errors;
-    catalog = mixer::system_catalog(vst3_paths, &scan_errors);
-    for (const auto& e : scan_errors) std::fprintf(stderr, "  no cargó: %s\n", e.c_str());
+    const auto rep = host::scan_plugins(so);
+    std::vector<mixer::Vst3Found> found;
+    for (const auto& p : rep.plugins) found.push_back({p.path, p.cid, p.name, p.vendor});
+    catalog = mixer::catalog_with(found);
+    std::printf("VST3: %d escaneados, %d del caché (%s)\n", rep.scanned, rep.from_cache,
+                scan_cache.empty() ? "sin caché" : scan_cache.c_str());
+    for (const auto& f : rep.failed) {
+      std::fprintf(stderr, "  salteado: %s: %s\n", f.path.c_str(), f.reason.c_str());
+      failed_plugins.push_back({f.path, f.reason});
+    }
   } else {
     catalog = mixer::builtin_catalog();
   }
@@ -186,6 +217,7 @@ int main(int argc, char** argv) {
 
   control::MixerApi api(mix);
   api.set_input_labels(input_labels);
+  api.set_failed_plugins(failed_plugins);
   Json info = Json::object();
   info["block"] = 48;
   info["demo"] = demo;

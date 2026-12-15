@@ -71,6 +71,9 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .dialog .maker { margin: 10px 0 4px; font-size: 11px; font-weight: 700; color: #333; }
 .dialog .item { display: block; width: 100%; min-height: 36px; margin-bottom: 3px; padding: 6px 8px; text-align: left; border: 1px solid var(--line); background: var(--btn); }
 .dialog .item:hover { background: #e0e0e0; }
+.dialog .failed { margin-top: 10px; font-size: 11px; color: #333; }
+.dialog .failed summary { cursor: pointer; font-weight: 600; }
+.dialog .failed div { padding: 2px 0 2px 12px; overflow-wrap: anywhere; }
 .dialog .item .fmt { float: right; font-size: 10px; padding: 1px 4px; border: 1px solid var(--line); background: #e4e4e4; color: #333; }
 .dialog .actions { display: flex; justify-content: flex-end; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--line); }
 .menu { position: fixed; z-index: 11; background: #d0d0d0; border: 1px solid var(--dark); min-width: 170px; }
@@ -120,7 +123,7 @@ function level(v, t) { return v <= t[0] ? 1 : v <= t[1] ? 2 : v <= t[2] ? 3 : 4;
 function latLevel(v, t) { return v <= t[0] ? 1 : v <= t[1] ? 2 : v <= t[2] ? 3 : 4; }
 function lv(n) { return 'var(--lv' + n + ')'; }
 
-let ws = null, state = null, catalog = [], selScene = 0;
+let ws = null, state = null, catalog = [], failedPlugins = [], selScene = 0;
 const meters = { inD: [], outD: [] };
 const el = {};  // referencias por canal
 
@@ -141,7 +144,7 @@ function connect() {
     const m = JSON.parse(ev.data);
     if (m.type === 'state') { state = m; render(); }
     else if (m.type === 'meters') updateMeters(m);
-    else if (m.type === 'catalog') catalog = m.plugins;
+    else if (m.type === 'catalog') { catalog = m.plugins; failedPlugins = m.failed || []; }
     else if (m.type === 'status') updateStatus(m);
     else if (m.type === 'error') { toast(m.message); clearBusy(); }
   };
@@ -378,6 +381,14 @@ function pickPlugin(i, j, btn) {
       list.appendChild(b);
     });
     if (!list.children.length) list.textContent = catalog.length ? 'Ningún plugin coincide.' : 'No hay plugins instalados.';
+    if (failedPlugins.length) {
+      const d = document.createElement('details'); d.className = 'failed';
+      const sm = document.createElement('summary');
+      sm.textContent = failedPlugins.length + (failedPlugins.length === 1 ? ' plugin no se pudo cargar' : ' plugins no se pudieron cargar');
+      d.appendChild(sm);
+      failedPlugins.forEach((f) => { const r = document.createElement('div'); r.textContent = f.name + ': ' + f.reason; r.title = f.path; d.appendChild(r); });
+      list.appendChild(d);
+    }
   };
   search.oninput = draw;
   ov.querySelector('.actions button').onclick = closeAll;

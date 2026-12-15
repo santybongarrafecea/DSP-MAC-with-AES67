@@ -103,21 +103,26 @@ std::vector<CatalogEntry> build_vst3_catalog(const std::vector<Vst3Found>& found
 
 std::vector<CatalogEntry> system_catalog(const std::vector<std::string>& extra_vst3_dirs,
                                          std::vector<std::string>* errors) {
+  std::vector<Vst3Found> found;
+#if defined(DSP_WITH_VST3)
+  for (const auto& v : host::scan_vst3(extra_vst3_dirs, errors)) {
+    found.push_back({v.path, v.cid, v.name, v.vendor});
+  }
+#else
   (void)extra_vst3_dirs;
   (void)errors;
+#endif
+  return catalog_with(found);
+}
+
+std::vector<CatalogEntry> catalog_with(const std::vector<Vst3Found>& found) {
   std::vector<CatalogEntry> out = builtin_catalog();
 #if defined(__APPLE__)
   std::vector<std::string> names;
   for (const auto& a : host::list_audio_units()) names.push_back(a.name);
   for (auto& e : build_catalog(names)) out.push_back(std::move(e));
 #endif
-#if defined(DSP_WITH_VST3)
-  std::vector<Vst3Found> found;
-  for (const auto& v : host::scan_vst3(extra_vst3_dirs, errors)) {
-    found.push_back({v.path, v.cid, v.name, v.vendor});
-  }
   for (auto& e : build_vst3_catalog(found)) out.push_back(std::move(e));
-#endif
   std::stable_sort(out.begin() + 3, out.end(), [](const CatalogEntry& a, const CatalogEntry& b) {
     return lower(a.maker + "\x01" + a.name + "\x01" + a.format) <
            lower(b.maker + "\x01" + b.name + "\x01" + b.format);
