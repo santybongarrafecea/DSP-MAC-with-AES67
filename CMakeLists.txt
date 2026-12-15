@@ -64,7 +64,12 @@ add_custom_command(
   DEPENDS ${WEB_FILES} ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
   COMMENT "Incluyendo la UI web")
 
-add_executable(aes67-dsp tools/aes67_dsp.cpp tools/demo_plugins.cpp ${WEB_CPP})
+set(VERSION_CPP ${CMAKE_BINARY_DIR}/version.cpp)
+add_custom_target(dsp_version
+  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${VERSION_CPP} -P ${CMAKE_SOURCE_DIR}/cmake/version.cmake
+  BYPRODUCTS ${VERSION_CPP})
+add_executable(aes67-dsp tools/aes67_dsp.cpp tools/demo_plugins.cpp ${WEB_CPP} ${VERSION_CPP})
+add_dependencies(aes67-dsp dsp_version)
 target_link_libraries(aes67-dsp PRIVATE aes67_ptp)
 if(APPLE)
   add_executable(au-list tools/au_list.cpp)

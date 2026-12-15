@@ -316,6 +316,7 @@ function render() {
     sp.innerHTML = '<span class="tag" style="background:' + GROUP_COLORS[k] + '">DLY ' + k + '</span>' + count + ' canales';
     gr.appendChild(sp);
   }
+  if (state.info && state.info.version) document.querySelector('.brand').title = 'Versión ' + state.info.version;
   document.getElementById('chip-rate').textContent = (state.sample_rate / 1000) + ' kHz · ' + ((state.info && state.info.block) || 48) + ' smp';
   document.getElementById('chip-io').textContent = 'AES67 ' + state.inputs.length + '×' + state.strips.length;
 }
@@ -440,7 +441,8 @@ function openParams(i, j) {
     '<div class="actions"><button class="hbtn" data-a="mac">Abrir en la Mac</button><button class="hbtn" data-a="view">Ver la interfaz acá</button><button class="hbtn" data-a="close">Cerrar</button></div></div>';
   const p = state.strips[i].slots[j];
   const ed = state.info && state.info.editor;
-  ov.querySelectorAll('[data-a=mac], [data-a=view]').forEach((b) => { if (!ed) b.style.display = 'none'; });
+  // Sin ventanas (Linux o --no-gui) los botones se ven deshabilitados, con el motivo.
+  ov.querySelectorAll('[data-a=mac], [data-a=view]').forEach((b) => { if (!ed) { b.disabled = true; b.style.opacity = '.45'; b.title = 'La interfaz original solo se puede abrir con el programa corriendo en macOS, sin --no-gui'; } });
   ov.querySelector('[data-a=mac]').onclick = () => send({ cmd: 'slot.editor', strip: i, slot: j, open: true });
   ov.querySelector('[data-a=view]').onclick = () => openViewer(i, j);
   ov.querySelector('h2').textContent = (p ? p.name : '') + ' · ' + state.strips[i].name;

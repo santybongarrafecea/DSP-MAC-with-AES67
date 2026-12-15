@@ -32,6 +32,7 @@
 #include "net/local_clock.hpp"
 
 using namespace dspaes;
+namespace dspaes { const char* build_version(); }
 using util::Json;
 
 namespace {
@@ -109,6 +110,7 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
+  std::printf("aes67-dsp versión %s\n", build_version());
   if (cfg.iface.empty() && !demo) {
     usage();
     return 2;
@@ -227,6 +229,7 @@ int main(int argc, char** argv) {
   info["block"] = 48;
   info["demo"] = demo;
   info["editor"] = host::editor_supported() && gui;
+  info["version"] = build_version();
   api.set_info(info);
   api.set_state_file(state_file);
   {
