@@ -44,6 +44,7 @@ class WsServer {
 
   // Se pueden llamar desde cualquier hilo.
   void send(ClientId id, const std::string& text);
+  void send_binary(ClientId id, const std::string& data);
   void broadcast(const std::string& text);
   size_t client_count() const;
 

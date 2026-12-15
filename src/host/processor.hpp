@@ -16,6 +16,9 @@ struct ParamInfo {
   std::string unit;
 };
 
+// Para abrir la ventana propia del plugin (ver host/editor.hpp).
+enum class NativeKind { None, AudioUnit, Vst3Controller };
+
 class Processor {
  public:
   virtual ~Processor() = default;
@@ -31,6 +34,8 @@ class Processor {
   virtual float get_param(uint32_t /*id*/) const { return 0; }
   // Texto del valor tal como lo muestra el plugin ("-6.0 dB", "Off"). Vacío si no lo da.
   virtual std::string param_text(uint32_t /*id*/, float /*value*/) const { return ""; }
+  virtual NativeKind native_kind() const { return NativeKind::None; }
+  virtual void* native_handle() const { return nullptr; }  // AudioUnit o IEditController*
 };
 
 // Crea un procesador a partir de su tipo y argumentos, como aparecen en el archivo de rack:

@@ -278,6 +278,22 @@ bool Mixer::set_param(int strip, int slot, uint32_t id, float value, std::string
   return true;
 }
 
+std::shared_ptr<host::Processor> Mixer::processor(int strip, int slot) const {
+  std::string e;
+  if (!check(strip, slot, e) || slot < 0) return nullptr;
+  std::lock_guard<std::mutex> lk(mutex_);
+  return model_[size_t(strip)].slots[size_t(slot)].proc;
+}
+
+std::vector<const host::Processor*> Mixer::processors() const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  std::vector<const host::Processor*> out;
+  for (const auto& s : model_)
+    for (const auto& sl : s.slots)
+      if (sl.proc) out.push_back(sl.proc.get());
+  return out;
+}
+
 std::string Mixer::param_text(int strip, int slot, uint32_t id, float value) const {
   std::string e;
   if (!check(strip, slot, e) || slot < 0) return "";

@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -24,6 +26,7 @@
 #include "demo_plugins.hpp"
 #include "engine/aes67_engine.hpp"
 #include "engine/discovery.hpp"
+#include "host/editor.hpp"
 #include "host/plugin_scanner.hpp"
 #include "mixer/mixer.hpp"
 #include "net/local_clock.hpp"
@@ -44,6 +47,7 @@ void usage() {
                "               [--http-port 8080] [--http-bind 0.0.0.0] [--state mixer.json]\n"
                "               [--demo-plugins] [--vst3-path <carpeta>]... [--no-plugin-scan]\n"
                "               [--rescan-plugins] [--scan-timeout 20] [--plugin-cache <archivo>]\n"
+               "               [--no-gui]\n"
                "       aes67-dsp --demo [--http-port 8080] [--state mixer.json]\n");
 }
 
@@ -70,7 +74,7 @@ int main(int argc, char** argv) {
   std::vector<std::string> rx_names, rx_sdp_files;
   std::string state_file, http_bind = "0.0.0.0";
   int http_port = 8080;
-  bool demo = false, demo_plugins = false, plugin_scan = true, rescan = false;
+  bool demo = false, demo_plugins = false, plugin_scan = true, rescan = false, gui = true;
   double scan_timeout = 20;
   std::string scan_cache = host::default_scan_cache_path();
   std::vector<std::string> vst3_paths;
@@ -97,6 +101,7 @@ int main(int argc, char** argv) {
     else if (a == "--vst3-path") vst3_paths.push_back(val());
     else if (a == "--no-plugin-scan") plugin_scan = false;
     else if (a == "--rescan-plugins") rescan = true;
+    else if (a == "--no-gui") gui = false;
     else if (a == "--scan-timeout") scan_timeout = std::atof(val().c_str());
     else if (a == "--plugin-cache") scan_cache = val();
     else {
@@ -221,6 +226,7 @@ int main(int argc, char** argv) {
   Json info = Json::object();
   info["block"] = 48;
   info["demo"] = demo;
+  info["editor"] = host::editor_supported() && gui;
   api.set_info(info);
   api.set_state_file(state_file);
   {
@@ -293,6 +299,14 @@ int main(int argc, char** argv) {
 
   // ---- Control web ----
   control::WsServer server;
+  std::mutex views_mu;
+  std::map<control::WsServer::ClientId, std::pair<int, int>> views;  // quién mira qué ventana
+  // Cuando el usuario cierra la ventana de un plugin en la Mac: guardar lo que cambió en ella.
+  host::set_editor_closed_callback([&] {
+    std::string e;
+    api.save_file(e);
+    server.broadcast(api.state_message());
+  });
   std::atomic<int> status_tick{0};
   auto status_message = [&]() {
     Json j = Json::object();
@@ -333,12 +347,123 @@ int main(int argc, char** argv) {
       server.send(id, status_message());
     };
     cb.on_message = [&](control::WsServer::ClientId id, const std::string& text) {
+      Json m;
+      std::string perr;
+      const bool parsed = Json::parse(text, m, perr);
+      const std::string cmd = parsed ? m.get("cmd").as_string() : "";
+      if (cmd == "editor.view") {
+        // Ver la ventana del plugin en el navegador: se abre en la Mac y se transmite.
+        const int st = m.get("strip").as_int(-1), sl = m.get("slot").as_int(-1);
+        const bool on = m.get("on").as_bool(true);
+        std::string reply;
+        host::run_on_main([&] {
+          auto p = mix.processor(st, sl);
+          if (!p) {
+            reply = "el slot está vacío";
+            return;
+          }
+          std::string e;
+          if (on) {
+            bool changed = false;
+            const std::string r = api.handle(
+                "{\"cmd\":\"slot.editor\",\"strip\":" + std::to_string(st) + ",\"slot\":" + std::to_string(sl) + "}",
+                changed);
+            if (!r.empty()) {
+              reply = Json::parse(r, m, e) ? m.get("message").as_string() : r;
+              return;
+            }
+            if (!host::start_editor_stream(p.get(), m.get("fps").as_int(15), m.get("max_width").as_int(1280),
+                                           0.6f, e)) {
+              reply = e;
+              return;
+            }
+          }
+          std::lock_guard<std::mutex> lk(views_mu);
+          if (on) views[id] = {st, sl};
+          else views.erase(id);
+          bool still = false;
+          for (const auto& [c, v] : views) still |= v.first == st && v.second == sl;
+          if (!still) host::stop_editor_stream(p.get());
+        });
+        if (!reply.empty()) {
+          Json j = Json::object();
+          j["type"] = "error";
+          j["message"] = reply;
+          server.send(id, j.dump());
+        }
+        if (on && reply.empty()) server.broadcast(api.state_message());
+        return;
+      }
+      if (cmd == "editor.input") {
+        host::EditorInput in;
+        in.type = m.get("type").as_string();
+        in.x = m.get("x").as_number();
+        in.y = m.get("y").as_number();
+        in.dx = m.get("dx").as_number();
+        in.dy = m.get("dy").as_number();
+        in.button = m.get("button").as_int(0);
+        in.clicks = m.get("clicks").as_int(1);
+        in.key = m.get("key").as_string();
+        in.keycode = uint16_t(m.get("keycode").as_int(0));
+        in.shift = m.get("shift").as_bool();
+        in.alt = m.get("alt").as_bool();
+        in.ctrl = m.get("ctrl").as_bool();
+        in.meta = m.get("meta").as_bool();
+        const int st = m.get("strip").as_int(-1), sl = m.get("slot").as_int(-1);
+        host::run_on_main([&] {
+          if (auto p = mix.processor(st, sl)) host::send_editor_input(p.get(), in);
+        });
+        return;
+      }
       bool changed = false;
-      const std::string reply = api.handle(text, changed);
+      std::string reply;
+      host::run_on_main([&] { reply = api.handle(text, changed); });
       if (!reply.empty()) server.send(id, reply);
       if (changed) server.broadcast(api.state_message());
     };
+    cb.on_close = [&](control::WsServer::ClientId id) {
+      host::run_on_main([&] {
+        std::lock_guard<std::mutex> lk(views_mu);
+        const auto it = views.find(id);
+        if (it == views.end()) return;
+        const auto v = it->second;
+        views.erase(it);
+        bool still = false;
+        for (const auto& [c, w] : views) still |= w == v;
+        if (!still)
+          if (auto p = mix.processor(v.first, v.second)) host::stop_editor_stream(p.get());
+      });
+    };
     cb.on_tick = [&]() {
+      // Cuadros de las ventanas que alguien está mirando en el navegador.
+      std::map<control::WsServer::ClientId, std::pair<int, int>> v;
+      {
+        std::lock_guard<std::mutex> lk(views_mu);
+        v = views;
+      }
+      if (!v.empty()) {
+        std::map<std::pair<int, int>, host::EditorFrame> frames;
+        host::run_on_main([&] {
+          for (const auto& [c, k] : v) {
+            if (frames.count(k)) continue;
+            host::EditorFrame f;
+            if (auto p = mix.processor(k.first, k.second); p && host::take_editor_frame(p.get(), f)) frames[k] = std::move(f);
+          }
+        });
+        for (const auto& [c, k] : v) {
+          const auto it = frames.find(k);
+          if (it == frames.end()) continue;
+          std::string msg;
+          msg += char(k.first);
+          msg += char(k.second);
+          msg += char((it->second.width >> 8) & 0xFF);
+          msg += char(it->second.width & 0xFF);
+          msg += char((it->second.height >> 8) & 0xFF);
+          msg += char(it->second.height & 0xFF);
+          msg += it->second.jpeg;
+          server.send_binary(c, msg);
+        }
+      }
       if (server.client_count() == 0) {
         api.meters_message();  // igual se leen para que la carga no se acumule
         return;
@@ -369,8 +494,9 @@ int main(int argc, char** argv) {
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
   const auto start = std::chrono::steady_clock::now();
-  while (!g_stop) {
-    std::this_thread::sleep_for(std::chrono::seconds(1));
+  // En macOS el hilo principal atiende las ventanas de los plugins y los comandos.
+  host::run_main_loop([&]() -> bool {
+    if (g_stop) return false;
     const double t =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     if (!demo) {
@@ -392,8 +518,9 @@ int main(int argc, char** argv) {
       }
       std::fflush(stdout);
     }
-    if (duration_s > 0 && t >= duration_s) break;
-  }
+    if (duration_s > 0 && t >= duration_s) return false;
+    return true;
+  }, gui);
   server.stop();
   if (demo) {
     demo_run = false;

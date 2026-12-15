@@ -201,6 +201,19 @@ void WsServer::send(ClientId id, const std::string& text) {
   (void)!write(wake_pipe_[1], &b, 1);
 }
 
+void WsServer::send_binary(ClientId id, const std::string& data) {
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    auto it = clients_.find(id);
+    if (it == clients_.end() || !it->second.websocket) return;
+    // Video: si el cliente no da abasto, se descartan cuadros en vez de acumularlos.
+    if (it->second.out.size() > (1u << 20)) return;
+    it->second.out += frame(0x2, data);
+  }
+  const char b = 0;
+  (void)!write(wake_pipe_[1], &b, 1);
+}
+
 void WsServer::broadcast(const std::string& text) {
   const std::string f = frame(0x1, text);
   {

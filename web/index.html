@@ -61,6 +61,12 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .params .row .val { text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; }
 .params .row input[type=range] { grid-column: 1 / -1; width: 100%; height: 28px; accent-color: #555; }
 .dialog.params { width: min(520px, 96vw); }
+.viewer { position: fixed; inset: 0; z-index: 15; background: rgba(40,40,40,.92); display: flex; flex-direction: column; }
+.viewer .bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.viewer .bar .t { flex: 1 1 auto; font-weight: 700; }
+.viewer .stage { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; overflow: auto; outline: none; }
+.viewer img { max-width: 100%; max-height: 100%; touch-action: none; user-select: none; -webkit-user-drag: none; cursor: default; background: #222; }
+.viewer .wait { color: #ddd; font-size: 13px; }
 .slot .ld { flex: 0 0 14px; height: 14px; border: 1px solid var(--dark); background: var(--lv0); }
 .slot.off { background: var(--btn-off); color: #555; }
 .slot.off .ld { background: var(--btn-off); }
@@ -150,7 +156,9 @@ function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
   ws.onopen = () => { document.getElementById('conn').style.display = 'none'; send({ cmd: 'catalog' }); };
   ws.onclose = () => { document.getElementById('conn').style.display = 'flex'; setTimeout(connect, 1000); };
+  ws.binaryType = 'arraybuffer';
   ws.onmessage = (ev) => {
+    if (typeof ev.data !== 'string') { onFrame(ev.data); return; }
     const m = JSON.parse(ev.data);
     if (m.type === 'state') { state = m; render(); }
     else if (m.type === 'meters') updateMeters(m);
@@ -369,6 +377,7 @@ function slotMenu(i, j, x, y) {
   const menu = document.createElement('div'); menu.className = 'menu';
   const item = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { closeAll(); fn(); }; menu.appendChild(b); };
   item('Parámetros…', () => openParams(i, j));
+  if (state.info && state.info.editor) item('Ver la interfaz del plugin', () => openViewer(i, j));
   item(p.bypass ? 'Activar' : 'Bypass', () => send({ cmd: 'slot.bypass', strip: i, slot: j, value: !p.bypass }));
   if (j > 0) item('Subir', () => send({ cmd: 'slot.move', strip: i, from: j, to: j - 1 }));
   if (j < state.slots - 1) item('Bajar', () => send({ cmd: 'slot.move', strip: i, from: j, to: j + 1 }));
@@ -428,10 +437,14 @@ function openParams(i, j) {
   const ov = document.createElement('div'); ov.className = 'overlay';
   ov.innerHTML = '<div class="dialog params" role="dialog" aria-label="Parámetros del plugin"><h2></h2>' +
     '<input class="search" placeholder="Buscar parámetro" aria-label="Buscar parámetro"><div class="list">Cargando parámetros…</div>' +
-    '<div class="actions"><button class="hbtn">Cerrar</button></div></div>';
+    '<div class="actions"><button class="hbtn" data-a="mac">Abrir en la Mac</button><button class="hbtn" data-a="view">Ver la interfaz acá</button><button class="hbtn" data-a="close">Cerrar</button></div></div>';
   const p = state.strips[i].slots[j];
+  const ed = state.info && state.info.editor;
+  ov.querySelectorAll('[data-a=mac], [data-a=view]').forEach((b) => { if (!ed) b.style.display = 'none'; });
+  ov.querySelector('[data-a=mac]').onclick = () => send({ cmd: 'slot.editor', strip: i, slot: j, open: true });
+  ov.querySelector('[data-a=view]').onclick = () => openViewer(i, j);
   ov.querySelector('h2').textContent = (p ? p.name : '') + ' · ' + state.strips[i].name;
-  ov.querySelector('.actions button').onclick = closeAll;
+  ov.querySelector('[data-a=close]').onclick = closeAll;
   ov.onclick = (ev) => { if (ev.target === ov) closeAll(); };
   document.body.appendChild(ov);
   send({ cmd: 'slot.params', strip: i, slot: j });
@@ -480,7 +493,95 @@ function updateParam(m) {
   r.val.textContent = fmtValue({ text: m.text, unit: r.p.unit }, m.value);
 }
 
-document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeAll(); });
+// ---- Interfaz original del plugin, transmitida desde la Mac ----
+let viewer = null;  // {strip, slot, img, w, h, url}
+const MAC_KEYS = { KeyA: 0, KeyS: 1, KeyD: 2, KeyF: 3, KeyH: 4, KeyG: 5, KeyZ: 6, KeyX: 7, KeyC: 8, KeyV: 9, KeyB: 11,
+  KeyQ: 12, KeyW: 13, KeyE: 14, KeyR: 15, KeyY: 16, KeyT: 17, Digit1: 18, Digit2: 19, Digit3: 20, Digit4: 21, Digit6: 22,
+  Digit5: 23, Equal: 24, Digit9: 25, Digit7: 26, Minus: 27, Digit8: 28, Digit0: 29, BracketRight: 30, KeyO: 31, KeyU: 32,
+  BracketLeft: 33, KeyI: 34, KeyP: 35, Enter: 36, KeyL: 37, KeyJ: 38, Quote: 39, KeyK: 40, Semicolon: 41, Backslash: 42,
+  Comma: 43, Slash: 44, KeyN: 45, KeyM: 46, Period: 47, Tab: 48, Space: 49, Backquote: 50, Backspace: 51, Escape: 53,
+  NumpadEnter: 76, Delete: 117, Home: 115, End: 119, PageUp: 116, PageDown: 121,
+  ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126 };
+const MAC_CHARS = { Enter: '\r', NumpadEnter: '\r', Tab: '\t', Backspace: '\x7f', Escape: '\x1b',
+  ArrowUp: '\uF700', ArrowDown: '\uF701', ArrowLeft: '\uF702', ArrowRight: '\uF703', Delete: '\uF728',
+  Home: '\uF729', End: '\uF72B', PageUp: '\uF72C', PageDown: '\uF72D' };
+
+function openViewer(i, j) {
+  closeAll();
+  const p = state.strips[i].slots[j];
+  const ov = document.createElement('div'); ov.className = 'viewer';
+  ov.innerHTML = '<div class="bar"><span class="t"></span><button class="hbtn">Cerrar</button></div>' +
+    '<div class="stage" tabindex="0"><span class="wait">Abriendo la interfaz del plugin en la Mac…</span><img alt="" hidden></div>';
+  ov.querySelector('.t').textContent = (p ? p.name : '') + ' · ' + state.strips[i].name;
+  document.body.appendChild(ov);
+  const img = ov.querySelector('img'), stage = ov.querySelector('.stage');
+  img.alt = 'Interfaz de ' + (p ? p.name : 'plugin');
+  viewer = { strip: i, slot: j, img, w: 0, h: 0, url: null };
+  const close = () => {
+    send({ cmd: 'editor.view', strip: i, slot: j, on: false });
+    send({ cmd: 'slot.editor', strip: i, slot: j, open: false });
+    if (viewer && viewer.url) URL.revokeObjectURL(viewer.url);
+    viewer = null; ov.remove();
+  };
+  ov.querySelector('.bar button').onclick = close;
+  send({ cmd: 'editor.view', strip: i, slot: j, on: true, fps: 15, max_width: Math.min(1600, Math.round(innerWidth * devicePixelRatio)) });
+
+  const pos = (ev) => {
+    const r = img.getBoundingClientRect();
+    return { x: (ev.clientX - r.left) / r.width * viewer.w, y: (ev.clientY - r.top) / r.height * viewer.h };
+  };
+  const mods = (ev) => ({ shift: ev.shiftKey, alt: ev.altKey, ctrl: ev.ctrlKey, meta: ev.metaKey });
+  const input = (o) => send(Object.assign({ cmd: 'editor.input', strip: i, slot: j }, o));
+  let down = false, lastMove = 0;
+  img.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault(); stage.focus(); down = true; img.setPointerCapture(ev.pointerId);
+    input(Object.assign({ type: 'down', button: ev.button === 2 ? 2 : 0, clicks: Math.max(1, ev.detail || 1) }, pos(ev), mods(ev)));
+  });
+  img.addEventListener('pointermove', (ev) => {
+    const now = performance.now();
+    if (now - lastMove < (down ? 16 : 50)) return;  // arrastre fluido, hover más liviano
+    lastMove = now;
+    input(Object.assign({ type: down ? 'drag' : 'move', button: ev.buttons & 2 ? 2 : 0 }, pos(ev), mods(ev)));
+  });
+  const up = (ev) => {
+    if (!down) return; down = false;
+    input(Object.assign({ type: 'up', button: ev.button === 2 ? 2 : 0, clicks: Math.max(1, ev.detail || 1) }, pos(ev), mods(ev)));
+  };
+  img.addEventListener('pointerup', up);
+  img.addEventListener('pointercancel', up);
+  img.addEventListener('contextmenu', (ev) => ev.preventDefault());
+  img.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    input(Object.assign({ type: 'wheel', dx: ev.deltaX, dy: ev.deltaY }, pos(ev), mods(ev)));
+  }, { passive: false });
+  const key = (type) => (ev) => {
+    if (ev.code === 'Escape' && type === 'keydown' && ev.shiftKey) { close(); return; }
+    ev.preventDefault();
+    const chars = MAC_CHARS[ev.code] || (ev.key.length === 1 ? ev.key : '');
+    input(Object.assign({ type, key: chars, keycode: MAC_KEYS[ev.code] ?? 0 }, mods(ev)));
+  };
+  stage.addEventListener('keydown', key('keydown'));
+  stage.addEventListener('keyup', key('keyup'));
+}
+
+function onFrame(buf) {
+  if (!viewer) return;
+  const b = new Uint8Array(buf);
+  if (b[0] !== viewer.strip || b[1] !== viewer.slot) return;
+  viewer.w = (b[2] << 8) | b[3]; viewer.h = (b[4] << 8) | b[5];
+  const url = URL.createObjectURL(new Blob([b.subarray(6)], { type: 'image/jpeg' }));
+  const img = viewer.img, old = viewer.url;
+  viewer.url = url;
+  img.onload = () => { if (old) URL.revokeObjectURL(old); };
+  img.src = url;
+  if (img.hidden) {
+    img.hidden = false;
+    const w = img.parentElement.querySelector('.wait'); if (w) w.remove();
+    img.style.width = viewer.w + 'px';  // tamaño real de la ventana; se achica si no entra
+  }
+}
+
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !viewer) closeAll(); });
 connect();
 </script>
 </body>

@@ -84,6 +84,9 @@ class Mixer {
   std::string param_text(int strip, int slot, uint32_t id, float value) const;
 
   std::vector<StripInfo> info() const;
+  // El procesador de un slot (para abrir su ventana) y todos los que están cargados.
+  std::shared_ptr<host::Processor> processor(int strip, int slot) const;
+  std::vector<const host::Processor*> processors() const;
   // Lee y reinicia los picos; calcula la carga de DSP desde la lectura anterior.
   Meters read_meters();
 

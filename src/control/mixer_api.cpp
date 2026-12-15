@@ -5,6 +5,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "host/editor.hpp"
+
 namespace dspaes::control {
 
 using util::Json;
@@ -44,6 +46,7 @@ Json MixerApi::strips_json() const {
       so["name"] = sl.name;
       so["bypass"] = sl.bypass;
       so["latency"] = sl.latency;
+      so["editor"] = host::is_editor_open(mixer_.processor(int(i), int(&sl - &s.slots[0])).get());
       slots.push_back(so);
     }
     o["slots"] = slots;
@@ -331,6 +334,19 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     const auto info = mixer_.info();
     if (strip >= 0 && size_t(strip) < info.size()) j["name"] = info[size_t(strip)].slots[size_t(slot)].name;
     return j.dump();
+  } else if (cmd == "slot.editor") {
+    // Abre o cierra la ventana propia del plugin en la pantalla de la Mac.
+    auto p = mixer_.processor(strip, slot);
+    if (!p) return error_msg("el slot está vacío");
+    if (m.get("open").as_bool(true)) {
+      const auto info = mixer_.info();
+      const std::string title = info[size_t(strip)].slots[size_t(slot)].name + " · " + info[size_t(strip)].name;
+      if (!host::open_editor(p, title, err)) return error_msg(err);
+    } else {
+      host::close_editor(p.get());
+    }
+    changed = true;
+    return "";
   } else if (cmd == "catalog") {
     return catalog_message();
   } else if (cmd == "scene.save") {
@@ -361,6 +377,7 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     return error_msg("comando desconocido: " + cmd);
   }
 
+  host::close_editors_not_in(mixer_.processors());
   if (!ok && !changed) return error_msg(err);
   changed = true;
   std::string e;

@@ -84,9 +84,37 @@ struct ParamQueue {
   }
 };
 
+// Recibe los cambios que hace el usuario en la ventana del plugin y los pasa al audio.
+class ComponentHandler : public IComponentHandler {
+ public:
+  explicit ComponentHandler(ParamQueue& q) : q_(q) {}
+  tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
+  tresult PLUGIN_API performEdit(ParamID id, ParamValue v) override {
+    q_.push(id, v);
+    return kResultOk;
+  }
+  tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
+  tresult PLUGIN_API restartComponent(int32) override { return kResultOk; }
+  tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
+    if (FUnknownPrivate::iidEqual(iid, IComponentHandler::iid) ||
+        FUnknownPrivate::iidEqual(iid, FUnknown::iid)) {
+      *obj = static_cast<IComponentHandler*>(this);
+      return kResultOk;
+    }
+    *obj = nullptr;
+    return kNoInterface;
+  }
+  uint32 PLUGIN_API addRef() override { return 1; }  // vive lo mismo que el procesador
+  uint32 PLUGIN_API release() override { return 1; }
+
+ private:
+  ParamQueue& q_;
+};
+
 class Vst3Impl : public Processor {
  public:
   ~Vst3Impl() override {
+    if (ctrl_) ctrl_->setComponentHandler(nullptr);
     if (proc_ && processing_) proc_->setProcessing(false);
     if (comp_ && active_) comp_->setActive(false);
     if (conn_comp_ && conn_ctrl_) {
@@ -149,10 +177,13 @@ class Vst3Impl : public Processor {
         }
       }
     }
+    if (ctrl_) ctrl_->setComponentHandler(&handler_);
     return true;
   }
 
   std::string name() const override { return name_; }
+  NativeKind native_kind() const override { return NativeKind::Vst3Controller; }
+  void* native_handle() const override { return ctrl_.get(); }
 
   bool prepare(double sample_rate, uint32_t max_frames, int channels, std::string& error) override {
     if (proc_->canProcessSampleSize(kSample32) != kResultTrue) {
@@ -348,6 +379,7 @@ class Vst3Impl : public Processor {
   ProcessContext context_{};
   ProcessData data_{};
   ParamQueue pq_;
+  ComponentHandler handler_{pq_};
 };
 
 }  // namespace
