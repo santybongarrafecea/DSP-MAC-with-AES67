@@ -41,7 +41,7 @@ void usage() {
                "               [--link-offset-ms 2.5] [--tone <Hz>]\n"
                "               [--discover-seconds 35] [--duration <s>] [--multicast-loop]\n"
                "               [--http-port 8080] [--http-bind 0.0.0.0] [--state mixer.json]\n"
-               "               [--demo-plugins]\n"
+               "               [--demo-plugins] [--vst3-path <carpeta>]... [--no-plugin-scan]\n"
                "       aes67-dsp --demo [--http-port 8080] [--state mixer.json]\n");
 }
 
@@ -64,7 +64,8 @@ int main(int argc, char** argv) {
   std::vector<std::string> rx_names, rx_sdp_files;
   std::string state_file, http_bind = "0.0.0.0";
   int http_port = 8080;
-  bool demo = false, demo_plugins = false;
+  bool demo = false, demo_plugins = false, plugin_scan = true;
+  std::vector<std::string> vst3_paths;
   double link_ms = 2.5, tone_hz = 0, discover_s = 35, duration_s = 0;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -85,6 +86,8 @@ int main(int argc, char** argv) {
     else if (a == "--state") state_file = val();
     else if (a == "--demo") demo = demo_plugins = true;
     else if (a == "--demo-plugins") demo_plugins = true;
+    else if (a == "--vst3-path") vst3_paths.push_back(val());
+    else if (a == "--no-plugin-scan") plugin_scan = false;
     else {
       usage();
       return 2;
@@ -160,7 +163,16 @@ int main(int argc, char** argv) {
   }
   const int inputs = int(input_labels.size());
   mixer::Mixer mix(strips, inputs, 48000.0, 64);
-  auto catalog = mixer::system_catalog();
+  std::vector<mixer::CatalogEntry> catalog;
+  if (plugin_scan) {
+    std::printf("Buscando plugins (AU y VST3)...\n");
+    std::fflush(stdout);
+    std::vector<std::string> scan_errors;
+    catalog = mixer::system_catalog(vst3_paths, &scan_errors);
+    for (const auto& e : scan_errors) std::fprintf(stderr, "  no cargó: %s\n", e.c_str());
+  } else {
+    catalog = mixer::builtin_catalog();
+  }
   if (demo_plugins) {
     auto d = demo::demo_catalog();
     catalog.insert(catalog.end(), d.begin(), d.end());

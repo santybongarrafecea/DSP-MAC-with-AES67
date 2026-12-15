@@ -11,7 +11,8 @@ documento de arquitectura del proyecto.
 
 - Fase 1, reloj PTP: lista (probada con master simulado; falta probar con la CL5).
 - Fase 2, audio AES67 16x16: lista (probada de punta a punta en red local; falta probar con la CL5).
-- Fase 3, plugins Audio Unit (Waves) y procesadores propios en un rack por canales: lista (probada en CI de macOS con plugins de Apple; falta probar con Waves).
+- Fase 3, plugins Audio Unit (Waves) y procesadores propios: lista (probada en CI de macOS con plugins de Apple; falta probar con Waves).
+- Fase 4, mixer con control web, escenas, grupos de delay y plugins VST3: lista (probada en navegador con el modo demo y un VST3 de prueba; falta probar con Waves y la CL5).
 
 ## Fase 1: reloj PTP
 
@@ -126,44 +127,66 @@ python3 tools/fake_master.py --iface-ip <ip de en0>
 
 El segundo debe mostrar pico de -12 dBFS y "faltan 0 muestras".
 
-## Fase 3: plugins
+## Fase 3 y 4: plugins y mixer con control web
 
-El motor procesa los 16 canales con un "rack" definido en un archivo de texto. Cada línea
-es una cadena de procesadores para uno o más canales:
-
-```
-# canales : procesador [parámetros] ; procesador ...
-1     : hpf 80 ; au "Waves: CLA-76 Mono" "Input=-6"
-2     : gain -3
-3-4   : au "Waves: H-Comp Stereo"
-5     : delay 0.5
-```
-
-- Procesadores propios: `gain <dB>`, `hpf <Hz>`, `delay <ms>`.
-- `au "<nombre>"`: cualquier Audio Unit de efecto instalado (Waves se instala como AU en
-  la Mac). El nombre puede ser una parte del nombre completo. Los parámetros van como
-  `"Nombre=valor"`.
-- Una cadena sobre 2 canales (por ejemplo `3-4`) carga el plugin en estéreo.
-- Compensación de latencia: si un plugin agrega latencia, los demás canales se retrasan lo
-  mismo para que no haya filtro peine al sumar en la consola. Se desactiva con
-  `--no-latency-comp`.
-
-Herramientas:
+`aes67-dsp` tiene un mixer de 16 canales que se maneja desde el navegador (Mac, tablet o
+celular en la misma red):
 
 ```
-./build/au-list                         # lista los Audio Units instalados
-./build/au-list Waves                   # filtra por nombre
-./build/au-list --params "CLA-76 Mono"  # parámetros y latencia de un plugin
-./build/aes67-dsp --iface en0 --rx "CL5" --tx-name "Mac DSP" --rack rack.txt
+./build/aes67-dsp --iface en0 --rx "CL5" --tx-name "Mac DSP" --state ~/mixer.json
+# abrir http://<IP de la Mac>:8080
 ```
 
-Al arrancar, `aes67-dsp` muestra la cadena de cada canal, la latencia de cada plugin y la
-latencia total con plugins.
+Cada canal tiene, de arriba a abajo: entrada, meter de entrada, bypass del canal, 8 slots
+de plugins, meter de salida, mute, nombre, grupo de delay y el recuadro de uso total.
 
-Waves necesita la licencia activada en Waves Central en la misma Mac. Si el plugin no
-encuentra la licencia, carga pero queda en silencio o muestra un aviso.
+- **Slots**: tocá `+` para elegir un plugin. Tocá un plugin para bypassearlo; mantenelo
+  apretado (o clic derecho) para subirlo, bajarlo, reemplazarlo o quitarlo.
+- **Colores**: al lado de cada plugin, un recuadro muestra cuánto DSP usa y cuánta latencia
+  agrega (verde, amarillo, naranja, rojo). El recuadro de abajo del canal hace lo mismo con
+  el canal entero.
+- **Grupos de delay** (DLY 1 a 3): los canales de un grupo salen alineados con el más lento
+  del grupo, para que no haya filtro peine al sumarlos en la consola. Un plugin en bypass
+  conserva su latencia, así el grupo no se desalinea.
+- **Escenas**: elegí un número, `Guardar` guarda la configuración; doble clic la carga.
+- Con `--state archivo.json` todo (plugins, parámetros, nombres, escenas) se guarda solo y
+  se recupera al reiniciar.
+
+### Plugins
+
+Al arrancar se buscan los plugins instalados, como hace un DAW:
+
+- **Audio Unit** (solo macOS): la misma lista que ve Logic. Waves aparece así.
+- **VST3** (macOS y Linux), con el SDK oficial de Steinberg (licencia MIT): carpetas estándar
+  (`/Library/Audio/Plug-Ins/VST3`, `~/Library/Audio/Plug-Ins/VST3`; en Linux `~/.vst3`,
+  `/usr/lib/vst3`) y las que se agreguen con `--vst3-path`.
+- Los nombres se muestran completos, sin "Mono"/"Stereo"; el motor elige la variante
+  según el canal. Si un plugin existe en AU y VST3, aparecen los dos con su etiqueta.
+- A diferencia de Logic, no se valida cada plugin de antemano: uno que falla al cargar deja
+  el slot vacío y muestra el error. Uno que se cuelga al buscarlo puede cerrar el programa;
+  en ese caso, `--no-plugin-scan` arranca solo con los procesadores propios.
+
+Waves necesita la licencia activada en Waves Central en la misma Mac.
+
+Herramientas extra: `./build/au-list` lista los Audio Units (`--params "<nombre>"` muestra
+sus parámetros y latencia).
+
+### Probar sin consola
+
+```
+./build/aes67-dsp --demo          # http://localhost:8080
+```
+
+El modo demo no usa la red: genera señales de prueba en las 16 entradas y agrega plugins
+"Demo" que simulan uso de DSP y latencia, para ver los colores y los grupos de delay.
+
+### Protocolo de control
+
+La UI habla JSON por WebSocket (`ws://<ip>:8080/ws`); está documentado en
+`src/control/mixer_api.hpp`, así una app de escritorio o de celular puede usar el mismo
+protocolo.
 
 ## Próximas fases
 
-4. Servidor de control por WebSocket y UI web (cambiar parámetros y cadenas en vivo).
 5. Pruebas de horas sin clicks y medición de latencia real con la CL5.
+6. Edición de parámetros de plugins desde la UI y canales estéreo.

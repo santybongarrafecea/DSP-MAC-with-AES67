@@ -4,6 +4,10 @@
 #include <cmath>
 #include <thread>
 
+#if defined(DSP_WITH_VST3)
+#include "host/vst3_processor.hpp"
+#endif
+
 namespace dspaes::mixer {
 
 std::unique_ptr<host::Processor> default_factory(const CatalogEntry& e, int channels,
@@ -19,6 +23,20 @@ std::unique_ptr<host::Processor> default_factory(const CatalogEntry& e, int chan
       return nullptr;
     }
     return host::create_processor("au", {v}, error);
+  }
+  if (e.id.rfind("vst3:", 0) == 0) {
+#if defined(DSP_WITH_VST3)
+    const std::string v = pick_variant(e, channels);
+    const auto a = v.find('|'), b = v.find('|', a + 1);
+    if (a == std::string::npos || b == std::string::npos) {
+      error = "el plugin " + e.name + " no tiene variantes instaladas";
+      return nullptr;
+    }
+    return host::Vst3Processor::create(v.substr(0, a), v.substr(a + 1, b - a - 1), error);
+#else
+    error = "este programa se compiló sin soporte VST3";
+    return nullptr;
+#endif
   }
   error = "plugin desconocido: " + e.id;
   return nullptr;

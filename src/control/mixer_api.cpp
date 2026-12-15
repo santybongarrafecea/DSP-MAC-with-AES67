@@ -111,6 +111,7 @@ std::string MixerApi::catalog_message() const {
     o["id"] = e.id;
     o["name"] = e.name;
     o["maker"] = e.maker;
+    o["format"] = e.format;
     arr.push_back(o);
   }
   j["plugins"] = arr;

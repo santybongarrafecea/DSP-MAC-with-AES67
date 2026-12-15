@@ -71,6 +71,7 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .dialog .maker { margin: 10px 0 4px; font-size: 11px; font-weight: 700; color: #333; }
 .dialog .item { display: block; width: 100%; min-height: 36px; margin-bottom: 3px; padding: 6px 8px; text-align: left; border: 1px solid var(--line); background: var(--btn); }
 .dialog .item:hover { background: #e0e0e0; }
+.dialog .item .fmt { float: right; font-size: 10px; padding: 1px 4px; border: 1px solid var(--line); background: #e4e4e4; color: #333; }
 .dialog .actions { display: flex; justify-content: flex-end; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--line); }
 .menu { position: fixed; z-index: 11; background: #d0d0d0; border: 1px solid var(--dark); min-width: 170px; }
 .menu button { display: block; width: 100%; min-height: 36px; padding: 6px 10px; border: 0; border-bottom: 1px solid #aaa; background: transparent; text-align: left; }
@@ -359,7 +360,7 @@ function pickPlugin(i, j, btn) {
   ov.innerHTML = '<div class="dialog" role="dialog" aria-label="Elegir plugin"><h2></h2>' +
     '<input class="search" placeholder="Buscar plugin" aria-label="Buscar plugin"><div class="list"></div>' +
     '<div class="actions"><button class="hbtn">Cancelar</button></div></div>';
-  ov.querySelector('h2').textContent = 'Canal ' + (i + 1) + ' · ' + state.strips[i].name + ' · slot ' + (j + 1);
+  ov.querySelector('h2').textContent = state.strips[i].name + ' · slot ' + (j + 1);
   const list = ov.querySelector('.list'), search = ov.querySelector('.search');
   const draw = () => {
     const q = search.value.toLowerCase();
@@ -368,6 +369,7 @@ function pickPlugin(i, j, btn) {
     catalog.filter((p) => !q || p.name.toLowerCase().includes(q) || p.maker.toLowerCase().includes(q)).forEach((p) => {
       if (p.maker !== maker) { maker = p.maker; const h = document.createElement('div'); h.className = 'maker'; h.textContent = maker || 'Otros'; list.appendChild(h); }
       const b = document.createElement('button'); b.className = 'item'; b.textContent = p.name;
+      if (p.format) { const f = document.createElement('span'); f.className = 'fmt'; f.textContent = p.format; b.appendChild(f); }
       b.onclick = () => {
         closeAll();
         if (btn) { btn.classList.add('busy'); btn.textContent = 'Cargando…'; }

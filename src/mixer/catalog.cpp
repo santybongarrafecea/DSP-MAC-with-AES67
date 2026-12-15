@@ -7,6 +7,9 @@
 #if defined(__APPLE__)
 #include "host/au_processor.hpp"
 #endif
+#if defined(DSP_WITH_VST3)
+#include "host/vst3_processor.hpp"
+#endif
 
 namespace dspaes::mixer {
 
@@ -63,6 +66,7 @@ std::vector<CatalogEntry> build_catalog(const std::vector<std::string>& au_names
     e.name = name;
     e.maker = maker;
     e.variants.push_back(full);
+    e.format = "AU";
   }
   std::vector<CatalogEntry> out;
   for (auto& [id, e] : by_id) out.push_back(std::move(e));
@@ -72,29 +76,69 @@ std::vector<CatalogEntry> build_catalog(const std::vector<std::string>& au_names
   return out;
 }
 
-std::vector<CatalogEntry> system_catalog() {
-  std::vector<CatalogEntry> out = {
-      {"builtin:gain", "Ganancia", "DSP", {}},
-      {"builtin:hpf", "Pasa altos", "DSP", {}},
-      {"builtin:delay", "Retardo", "DSP", {}},
+std::vector<CatalogEntry> builtin_catalog() {
+  return {
+      {"builtin:gain", "Ganancia", "DSP", {}, ""},
+      {"builtin:hpf", "Pasa altos", "DSP", {}, ""},
+      {"builtin:delay", "Retardo", "DSP", {}, ""},
   };
+}
+
+std::vector<CatalogEntry> build_vst3_catalog(const std::vector<Vst3Found>& found) {
+  std::map<std::string, CatalogEntry> by_id;
+  for (const auto& f : found) {
+    const std::string name = display_name(f.name);
+    const std::string id = "vst3:" + (f.vendor.empty() ? "" : f.vendor + ": ") + name;
+    auto& e = by_id[id];
+    e.id = id;
+    e.name = name;
+    e.maker = f.vendor;
+    e.format = "VST3";
+    e.variants.push_back(f.path + "|" + f.cid + "|" + f.name);
+  }
+  std::vector<CatalogEntry> out;
+  for (auto& [id, e] : by_id) out.push_back(std::move(e));
+  return out;
+}
+
+std::vector<CatalogEntry> system_catalog(const std::vector<std::string>& extra_vst3_dirs,
+                                         std::vector<std::string>* errors) {
+  (void)extra_vst3_dirs;
+  (void)errors;
+  std::vector<CatalogEntry> out = builtin_catalog();
 #if defined(__APPLE__)
   std::vector<std::string> names;
   for (const auto& a : host::list_audio_units()) names.push_back(a.name);
   for (auto& e : build_catalog(names)) out.push_back(std::move(e));
 #endif
+#if defined(DSP_WITH_VST3)
+  std::vector<Vst3Found> found;
+  for (const auto& v : host::scan_vst3(extra_vst3_dirs, errors)) {
+    found.push_back({v.path, v.cid, v.name, v.vendor});
+  }
+  for (auto& e : build_vst3_catalog(found)) out.push_back(std::move(e));
+#endif
+  std::stable_sort(out.begin() + 3, out.end(), [](const CatalogEntry& a, const CatalogEntry& b) {
+    return lower(a.maker + "\x01" + a.name + "\x01" + a.format) <
+           lower(b.maker + "\x01" + b.name + "\x01" + b.format);
+  });
   return out;
 }
 
 std::string pick_variant(const CatalogEntry& e, int channels) {
   if (e.variants.empty()) return "";
   const char* want = channels == 1 ? "mono" : "stereo";
+  // En VST3 el nombre está al final de "ruta|id|nombre".
+  auto label = [](const std::string& v) {
+    const auto bar = v.rfind('|');
+    return bar == std::string::npos ? v : v.substr(bar + 1);
+  };
   for (const auto& v : e.variants) {
-    if (lower(v).find(want) != std::string::npos) return v;
+    if (lower(label(v)).find(want) != std::string::npos) return v;
   }
   // Sin marca de formato: suele ser el que acepta cualquier cantidad de canales.
   for (const auto& v : e.variants) {
-    const std::string l = lower(v);
+    const std::string l = lower(label(v));
     if (l.find("mono") == std::string::npos && l.find("stereo") == std::string::npos) return v;
   }
   return e.variants.front();

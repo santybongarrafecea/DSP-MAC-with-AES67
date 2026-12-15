@@ -11,7 +11,8 @@ struct CatalogEntry {
   std::string id;         // lo que se guarda en el estado: "au:CLA-76", "builtin:hpf"
   std::string name;       // para mostrar: nombre completo sin "Mono"/"Stereo" ni fabricante
   std::string maker;      // "Waves", "Apple", "DSP"
-  std::vector<std::string> variants;  // nombres reales del AU (mono, estéreo...)
+  std::vector<std::string> variants;  // AU: nombres reales; VST3: "ruta|id de clase|nombre"
+  std::string format;                 // "AU", "VST3" o vacío (propios)
 };
 
 // Nombre para mostrar: saca el prefijo del fabricante ("Waves: ") y las marcas de
@@ -21,8 +22,19 @@ std::string display_name(const std::string& au_name, std::string* maker = nullpt
 // Agrupa una lista de nombres AU en entradas (una por plugin, con sus variantes).
 std::vector<CatalogEntry> build_catalog(const std::vector<std::string>& au_names);
 
-// Catálogo del sistema: procesadores propios + Audio Units instalados (solo macOS).
-std::vector<CatalogEntry> system_catalog();
+// Solo los procesadores propios (ganancia, pasa altos, retardo).
+std::vector<CatalogEntry> builtin_catalog();
+
+// Agrupa los VST3 encontrados (variante = "ruta|id|nombre").
+struct Vst3Found {
+  std::string path, cid, name, vendor;
+};
+std::vector<CatalogEntry> build_vst3_catalog(const std::vector<Vst3Found>& found);
+
+// Catálogo del sistema: procesadores propios, Audio Units (macOS) y VST3 (si se compiló con
+// VST3). Los errores de plugins que no cargan van a errors.
+std::vector<CatalogEntry> system_catalog(const std::vector<std::string>& extra_vst3_dirs = {},
+                                         std::vector<std::string>* errors = nullptr);
 
 // Elige la variante del AU según la cantidad de canales del canal del mixer.
 std::string pick_variant(const CatalogEntry& e, int channels);
