@@ -361,7 +361,8 @@ void run_on_main(const std::function<void()>& fn) {
   }
 }
 
-void run_main_loop(const std::function<bool()>& each_second, bool gui) {
+void run_main_loop(const std::function<bool()>& each_second, bool gui,
+                   const std::function<void()>& on_start, bool regular_app) {
   if (!gui) {
     while (each_second()) [NSThread sleepForTimeInterval:1.0];
     return;
@@ -369,8 +370,11 @@ void run_main_loop(const std::function<bool()>& each_second, bool gui) {
   @autoreleasepool {
     [NSApplication sharedApplication];
     // Sin ícono en el Dock: es un servidor que muestra ventanas de plugins a pedido.
-    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [NSApp setActivationPolicy:regular_app ? NSApplicationActivationPolicyRegular
+                                           : NSApplicationActivationPolicyAccessory];
     g_gui = true;
+    if (on_start) on_start();
+    if (regular_app) [NSApp activateIgnoringOtherApps:YES];
     [NSTimer scheduledTimerWithTimeInterval:1.0
                                     repeats:YES
                                       block:^(NSTimer* t) {

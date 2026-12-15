@@ -18,7 +18,8 @@ bool is_editor_open(const Processor*) { return false; }
 void close_editors_not_in(const std::vector<const Processor*>&) {}
 void set_editor_closed_callback(std::function<void()>) {}
 void run_on_main(const std::function<void()>& fn) { fn(); }
-void run_main_loop(const std::function<bool()>& each_second, bool) {
+void run_main_loop(const std::function<bool()>& each_second, bool, const std::function<void()>& on_start, bool) {
+  if (on_start) on_start();
   while (each_second()) std::this_thread::sleep_for(std::chrono::seconds(1));
 }
 bool start_editor_stream(const Processor*, int, int, float, std::string& error) {

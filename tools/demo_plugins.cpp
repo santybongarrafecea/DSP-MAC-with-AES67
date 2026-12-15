@@ -66,7 +66,7 @@ class DemoProcessor : public host::Processor {
 
 std::vector<mixer::CatalogEntry> demo_catalog() {
   std::vector<mixer::CatalogEntry> out;
-  for (const auto& s : kSpecs) out.push_back({s.id, s.name, "Demo", {}});
+  for (const auto& s : kSpecs) out.push_back({s.id, s.name, "Demo", {}, {}});
   return out;
 }
 

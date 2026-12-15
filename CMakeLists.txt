@@ -27,6 +27,8 @@ add_library(aes67_ptp
   src/mixer/catalog.cpp
   src/mixer/mixer.cpp
   src/host/plugin_scanner.cpp
+  src/engine/coreaudio_engine.cpp
+  src/engine/midi_input.cpp
 )
 if(APPLE)
   enable_language(OBJCXX)
@@ -34,7 +36,8 @@ if(APPLE)
   set_source_files_properties(src/host/editor_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
   target_link_libraries(aes67_ptp PUBLIC "-framework AudioToolbox" "-framework CoreFoundation"
     "-framework AppKit" "-framework CoreAudioKit" "-framework ScreenCaptureKit"
-    "-framework CoreMedia" "-framework CoreVideo" "-framework CoreImage" "-framework ImageIO")
+    "-framework CoreMedia" "-framework CoreVideo" "-framework CoreImage" "-framework ImageIO"
+    "-framework CoreAudio" "-framework CoreMIDI")
 else()
   target_sources(aes67_ptp PRIVATE src/host/editor_stub.cpp)
 endif()
@@ -64,19 +67,65 @@ add_custom_command(
   DEPENDS ${WEB_FILES} ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
   COMMENT "Incluyendo la UI web")
 
+# La app completa (motor + mixer + control web), compartida por las tres versiones.
 set(VERSION_CPP ${CMAKE_BINARY_DIR}/version.cpp)
 add_custom_target(dsp_version
   COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${VERSION_CPP} -P ${CMAKE_SOURCE_DIR}/cmake/version.cmake
   BYPRODUCTS ${VERSION_CPP})
-add_executable(aes67-dsp tools/aes67_dsp.cpp tools/demo_plugins.cpp ${WEB_CPP} ${VERSION_CPP})
-add_dependencies(aes67-dsp dsp_version)
-target_link_libraries(aes67-dsp PRIVATE aes67_ptp)
+add_library(dsp_app STATIC src/app/app_main.cpp src/app/app_config.cpp tools/demo_plugins.cpp ${WEB_CPP} ${VERSION_CPP})
+add_dependencies(dsp_app dsp_version)
+target_include_directories(dsp_app PUBLIC src tools)
+target_link_libraries(dsp_app PUBLIC aes67_ptp)
+target_compile_options(dsp_app PRIVATE -Wall -Wextra)
+if(APPLE)
+  target_sources(dsp_app PRIVATE src/app/app_ui_mac.mm)
+  set_source_files_properties(src/app/app_ui_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+  target_link_libraries(dsp_app PUBLIC "-framework WebKit")
+else()
+  target_sources(dsp_app PRIVATE src/app/app_ui_stub.cpp)
+endif()
+
+add_executable(aes67-dsp tools/aes67_dsp.cpp)
+target_link_libraries(aes67-dsp PRIVATE dsp_app)
+
+# DSP Server y DSP Local. En macOS son apps (.app) que se abren con doble clic.
+if(APPLE)
+  foreach(ed server local)
+    if(ed STREQUAL "server")
+      set(APP_NAME "DSP Server")
+      set(APP_ID "ar.santy.dsp-server")
+    else()
+      set(APP_NAME "DSP Local")
+      set(APP_ID "ar.santy.dsp-local")
+    endif()
+    add_executable(dsp-${ed} MACOSX_BUNDLE tools/dsp_${ed}.cpp)
+    set_target_properties(dsp-${ed} PROPERTIES
+      OUTPUT_NAME "${APP_NAME}"
+      MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/cmake/Info.plist.in
+      MACOSX_BUNDLE_BUNDLE_NAME "${APP_NAME}"
+      MACOSX_BUNDLE_GUI_IDENTIFIER "${APP_ID}"
+      MACOSX_BUNDLE_BUNDLE_VERSION "0.5"
+      MACOSX_BUNDLE_SHORT_VERSION_STRING "0.5")
+    target_link_libraries(dsp-${ed} PRIVATE dsp_app)
+    # Firma local (sin cuenta de Apple) para que macOS recuerde los permisos de micrófono y pantalla.
+    add_custom_command(TARGET dsp-${ed} POST_BUILD
+      COMMAND codesign --force --deep --sign - "$<TARGET_BUNDLE_DIR:dsp-${ed}>"
+      COMMENT "Firmando ${APP_NAME}.app")
+  endforeach()
+else()
+  add_executable(dsp-server tools/dsp_server.cpp)
+  target_link_libraries(dsp-server PRIVATE dsp_app)
+endif()
 if(APPLE)
   add_executable(au-list tools/au_list.cpp)
   target_link_libraries(au-list PRIVATE aes67_ptp)
 endif()
 
 enable_testing()
+add_executable(test_app tests/test_app.cpp)
+target_link_libraries(test_app PRIVATE dsp_app)
+add_test(NAME test_app COMMAND test_app)
+set_tests_properties(test_app PROPERTIES TIMEOUT 60)
 foreach(t test_messages test_servo test_slave test_aes67 test_rack test_control)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE aes67_ptp)

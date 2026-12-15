@@ -61,6 +61,15 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .params .row .val { text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; }
 .params .row input[type=range] { grid-column: 1 / -1; width: 100%; height: 28px; accent-color: #555; }
 .dialog.params { width: min(520px, 96vw); }
+.dialog.audio { width: min(480px, 96vw); }
+.dialog.audio .form { padding: 10px 12px 12px; overflow: auto; display: grid; grid-template-columns: 110px 1fr; gap: 8px 10px; align-items: center; }
+.dialog.audio .form label { font-size: 12px; font-weight: 600; }
+.dialog.audio .form select, .dialog.audio .form input { height: 34px; padding: 0 6px; border: 1px solid var(--line); background: var(--btn); min-width: 0; }
+.dialog.audio .form .note { grid-column: 1 / -1; font-size: 11px; color: #333; }
+.dialog.audio .form .sec { grid-column: 1 / -1; margin-top: 4px; font-size: 11px; font-weight: 700; border-bottom: 1px solid var(--line); }
+.dialog.audio .btns { display: flex; gap: 8px; justify-content: flex-end; padding: 0 12px 12px; }
+.dialog.audio .btns button { min-height: 36px; padding: 0 14px; border: 1px solid var(--line); background: var(--btn); }
+.dialog.audio .btns button.primary { background: var(--dark); color: #fff; }
 .viewer { position: fixed; inset: 0; z-index: 15; background: rgba(40,40,40,.92); display: flex; flex-direction: column; }
 .viewer .bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .viewer .bar .t { flex: 1 1 auto; font-weight: 700; }
@@ -110,6 +119,7 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
     <span class="chip" id="chip-io">–</span>
     <span class="chip" id="chip-dsp" title="Uso total de DSP">DSP –</span>
     <span class="chip" id="chip-ptp">PTP –</span>
+    <button class="hbtn" id="audio-btn" title="Elegir placa o red AES67, buffer y MIDI">Audio y MIDI</button>
   </div>
 </header>
 <div class="legend">
@@ -167,6 +177,8 @@ function connect() {
     else if (m.type === 'params') showParams(m);
     else if (m.type === 'param') updateParam(m);
     else if (m.type === 'error') { toast(m.message); clearBusy(); }
+    else if (m.type === 'audio_devices') showAudio(m);
+    else if (m.type === 'restarting') { closeAll(); toast('Reiniciando el audio con la configuración nueva…'); if (m.http_port && String(m.http_port) !== (location.port || '80')) setTimeout(() => { location.port = String(m.http_port); }, 2500); }
   };
 }
 
@@ -318,7 +330,9 @@ function render() {
   }
   if (state.info && state.info.version) document.querySelector('.brand').title = 'Versión ' + state.info.version;
   document.getElementById('chip-rate').textContent = (state.sample_rate / 1000) + ' kHz · ' + ((state.info && state.info.block) || 48) + ' smp';
-  document.getElementById('chip-io').textContent = 'AES67 ' + state.inputs.length + '×' + state.strips.length;
+  const audioName = { coreaudio: 'PLACA', aes67: 'AES67', demo: 'DEMO' }[(state.info && state.info.audio) || 'aes67'] || 'AES67';
+  document.getElementById('chip-io').textContent = audioName + ' ' + state.inputs.length + '×' + state.strips.length;
+  if (state.info && state.info.rate) document.getElementById('chip-rate').textContent = (state.info.rate / 1000) + ' kHz · ' + (state.info.block || 48) + ' smp';
 }
 
 function rename(node, i, old) {
@@ -364,8 +378,9 @@ function updateMeters(m) {
 function updateStatus(m) {
   const chip = document.getElementById('chip-ptp');
   chip.textContent = m.label || ('PTP ' + m.ptp);
+  if (m.midi) chip.title = (m.detail || '') + ' · MIDI: ' + m.midi;
   chip.className = 'chip ' + (m.ok ? 'ok' : 'bad');
-  chip.title = m.detail || '';
+  if (!m.midi) chip.title = m.detail || '';
 }
 
 // ---- Menús ----
@@ -493,6 +508,79 @@ function updateParam(m) {
   if (!paramView || m.strip !== paramView.strip || m.slot !== paramView.slot) return;
   const r = paramView.rows.get(m.id); if (!r) return;
   r.val.textContent = fmtValue({ text: m.text, unit: r.p.unit }, m.value);
+}
+
+// ---- Audio y MIDI (placa por Core Audio o red AES67) ----
+document.getElementById('audio-btn').onclick = () => send({ cmd: 'audio.devices' });
+function showAudio(m) {
+  closeAll();
+  const c = m.config;
+  const ov = document.createElement('div'); ov.className = 'overlay';
+  ov.onclick = (e) => { if (e.target === ov) closeAll(); };
+  const dlg = document.createElement('div'); dlg.className = 'dialog audio';
+  dlg.innerHTML = '<h2>Audio y MIDI</h2><div class="form"></div><div class="btns"></div>';
+  const form = dlg.querySelector('.form');
+  const add = (label, el) => { const l = document.createElement('label'); l.textContent = label; form.appendChild(l); form.appendChild(el); return el; };
+  const sel = (opts, value) => {
+    const s = document.createElement('select');
+    opts.forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; s.appendChild(o); });
+    s.value = value; if (s.value !== value && opts.length) s.value = opts[0][0];
+    return s;
+  };
+  const txt = (value, ph) => { const i = document.createElement('input'); i.value = value; i.placeholder = ph || ''; return i; };
+  const sec = (t) => { const d = document.createElement('div'); d.className = 'sec'; d.textContent = t; form.appendChild(d); return d; };
+  const note = (t) => { const d = document.createElement('div'); d.className = 'note'; d.textContent = t; form.appendChild(d); return d; };
+
+  const modes = [['coreaudio', 'Placa de audio (USB, Core Audio)'], ['aes67', 'Red AES67 (Dante)'], ['demo', 'Demo (sin audio)']];
+  const mode = add('Audio', sel(modes, c.audio));
+
+  const caSec = [sec('Placa')];
+  const devOpts = [['', 'Salida por defecto de la Mac']].concat(m.audio.map((d) => [d.uid, d.name + ' (' + d.inputs + ' in / ' + d.outputs + ' out)']));
+  if (c.device && !m.audio.some((d) => d.uid === c.device)) devOpts.push([c.device, (c.device_name || c.device) + ' (no conectada)']);
+  const dev = sel(devOpts, c.device);
+  const rate = sel([['44100', '44,1 kHz'], ['48000', '48 kHz'], ['88200', '88,2 kHz'], ['96000', '96 kHz']], String(c.sample_rate));
+  const buf = sel([16, 32, 64, 128, 256, 512, 1024].map((b) => [String(b), b + ' muestras']), String(c.buffer));
+  caSec.push(add('Placa', dev), dev.previousSibling, add('Frecuencia', rate), rate.previousSibling, add('Buffer', buf), buf.previousSibling);
+  const latNote = note(''); caSec.push(latNote);
+  const updLat = () => { const ms = 2 * Number(buf.value) / Number(rate.value) * 1000; latNote.textContent = 'Solo el buffer suma ' + ms.toFixed(1) + ' ms de ida y vuelta; el driver de la placa agrega lo suyo.'; };
+  rate.onchange = buf.onchange = updLat; updLat();
+  if (!m.coreaudio) caSec.push(note('Las placas por Core Audio solo funcionan en macOS.'));
+
+  const aeSec = [sec('Red AES67')];
+  const ifOpts = m.ifaces.map((i) => [i.name, i.name + ' (' + i.ip + ')']);
+  if (c.iface && !ifOpts.some((o) => o[0] === c.iface)) ifOpts.push([c.iface, c.iface]);
+  const iface = sel(ifOpts.length ? ifOpts : [['', '(sin interfaces)']], c.iface);
+  const rx = txt((c.rx || []).join(', '), 'CL5 1-8, CL5 9-16');
+  const txName = txt(c.tx_name, 'MacDSP');
+  aeSec.push(add('Interfaz', iface), iface.previousSibling, add('Recibir', rx), rx.previousSibling, add('Nombre', txName), txName.previousSibling);
+  aeSec.push(note('"Recibir": nombres (o parte) de los flujos de la consola, separados por coma.'));
+
+  sec('General');
+  const midiOpts = [['', 'Sin MIDI'], ['*', 'Todas las entradas']].concat(m.midi.map((n) => [n, n]));
+  if (c.midi_input && !midiOpts.some((o) => o[0] === c.midi_input)) midiOpts.push([c.midi_input, c.midi_input + ' (no conectada)']);
+  const midi = add('MIDI', sel(midiOpts, c.midi_input));
+  const port = add('Puerto web', txt(String(c.http_port), '8080'));
+  port.inputMode = 'numeric';
+
+  const showFor = () => {
+    caSec.forEach((n) => { n.style.display = mode.value === 'coreaudio' ? '' : 'none'; });
+    aeSec.forEach((n) => { n.style.display = mode.value === 'aes67' ? '' : 'none'; });
+  };
+  mode.onchange = showFor; showFor();
+
+  const btns = dlg.querySelector('.btns');
+  const cancel = document.createElement('button'); cancel.textContent = 'Cancelar'; cancel.onclick = closeAll;
+  const ok = document.createElement('button'); ok.className = 'primary'; ok.textContent = 'Aplicar y reiniciar el audio';
+  ok.onclick = () => {
+    const cfg = Object.assign({}, c, {
+      audio: mode.value, device: dev.value, sample_rate: Number(rate.value), buffer: Number(buf.value),
+      iface: iface.value, rx: rx.value.split(',').map((x) => x.trim()).filter(Boolean), tx_name: txName.value.trim() || 'MacDSP',
+      midi_input: midi.value, http_port: Number(port.value) || 8080,
+    });
+    send({ cmd: 'audio.apply', config: cfg });
+  };
+  btns.appendChild(cancel); btns.appendChild(ok);
+  ov.appendChild(dlg); document.body.appendChild(ov);
 }
 
 // ---- Interfaz original del plugin, transmitida desde la Mac ----
