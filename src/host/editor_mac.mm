@@ -462,6 +462,13 @@ bool start_editor_stream(const Processor* p, int fps, int max_width, float quali
         SCStreamConfiguration* cfg = [[SCStreamConfiguration alloc] init];
         cfg.width = size_t(pts.width * scale);
         cfg.height = size_t(pts.height * scale);
+        // Solo el contenido (sin la barra de título): así las coordenadas del navegador
+        // coinciden con las de la vista del plugin.
+        {
+          const NSRect fr = ed.window.frame;
+          const NSRect cr = [ed.window contentRectForFrameRect:fr];
+          cfg.sourceRect = CGRectMake(0, fr.size.height - cr.size.height, cr.size.width, cr.size.height);
+        }
         cfg.minimumFrameInterval = CMTimeMake(1, fps);
         cfg.showsCursor = NO;
         cfg.queueDepth = 3;
@@ -562,10 +569,15 @@ bool send_editor_input(const Processor* p, const EditorInput& in) {
                 charactersIgnoringModifiers:chars
                                   isARepeat:NO
                                     keyCode:in.keycode];
-    [w sendEvent:ev];
+    if (!w.isKeyWindow) [w makeKeyWindow];
+    [NSApp postEvent:ev atStart:NO];
     return true;
   } else {
     return false;
+  }
+  if (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown) {
+    // Un clic en una ventana que no es la activa solo la activaría: se activa antes.
+    if (!w.isKeyWindow) [w makeKeyWindow];
   }
   NSEvent* ev = [NSEvent mouseEventWithType:type
                                    location:loc
@@ -576,8 +588,30 @@ bool send_editor_input(const Processor* p, const EditorInput& in) {
                                 eventNumber:0
                                  clickCount:std::max(1, in.clicks)
                                    pressure:(type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp) ? 0.0f : 1.0f];
-  [w sendEvent:ev];
+  // Se encola como un evento real (no sendEvent directo): los plugins que siguen el arrastre
+  // con su propio bucle (perillas, faders) leen los eventos siguientes de la cola.
+  [NSApp postEvent:ev atStart:NO];
   return true;
+}
+
+bool find_editor_control(const Processor* p, double& x, double& y, double& width) {
+  auto it = g_editors.find(p);
+  if (it == g_editors.end()) return false;
+  NSView* root = it->second->window.contentView;
+  NSMutableArray<NSView*>* stack = [NSMutableArray arrayWithObject:root];
+  while (stack.count) {
+    NSView* v = stack.lastObject;
+    [stack removeLastObject];
+    if ([v isKindOfClass:[NSSlider class]] && !v.hidden) {
+      const NSRect r = [v convertRect:v.bounds toView:root];
+      x = r.origin.x;
+      y = root.bounds.size.height - (r.origin.y + r.size.height / 2);
+      width = r.size.width;
+      return true;
+    }
+    for (NSView* sub in v.subviews) [stack addObject:sub];
+  }
+  return false;
 }
 
 }  // namespace dspaes::host

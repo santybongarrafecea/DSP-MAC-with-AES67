@@ -28,6 +28,7 @@ bool start_editor_stream(const Processor*, int, int, float, std::string& error) 
 void stop_editor_stream(const Processor*) {}
 bool take_editor_frame(const Processor*, EditorFrame&) { return false; }
 bool send_editor_input(const Processor*, const EditorInput&) { return false; }
+bool find_editor_control(const Processor*, double&, double&, double&) { return false; }
 
 }  // namespace dspaes::host
 

@@ -54,5 +54,7 @@ struct EditorInput {
   bool shift = false, alt = false, ctrl = false, meta = false;
 };
 bool send_editor_input(const Processor* p, const EditorInput& in);
+// Para pruebas: borde izquierdo (x), centro vertical (y) y ancho del primer slider de la ventana.
+bool find_editor_control(const Processor* p, double& x, double& y, double& width);
 
 }  // namespace dspaes::host
