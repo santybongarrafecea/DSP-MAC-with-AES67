@@ -28,7 +28,10 @@ void set_editor_closed_callback(std::function<void()> cb);
 void run_on_main(const std::function<void()>& fn);
 // Bucle principal: llama a each_second() una vez por segundo hasta que devuelva false.
 // gui = false: sin ventanas (por ejemplo, por ssh sin sesión gráfica).
-void run_main_loop(const std::function<bool()>& each_second, bool gui);
+// on_start corre en el hilo principal cuando la app ya está creada (para abrir ventanas).
+// regular_app: con ícono en el Dock y menú (DSP Server y DSP Local).
+void run_main_loop(const std::function<bool()>& each_second, bool gui,
+                   const std::function<void()>& on_start = {}, bool regular_app = false);
 
 // ---- Transmisión de la ventana al navegador (paso 2) ----
 struct EditorFrame {
