@@ -1,0 +1,240 @@
+#include "host/au_processor.hpp"
+
+#if defined(__APPLE__)
+
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+
+namespace dspaes::host {
+namespace {
+
+std::string cf_to_string(CFStringRef s) {
+  if (!s) return {};
+  char buf[512];
+  if (CFStringGetCString(s, buf, sizeof buf, kCFStringEncodingUTF8)) return buf;
+  return {};
+}
+
+std::string fourcc(OSType v) {
+  char c[5] = {char(v >> 24), char(v >> 16), char(v >> 8), char(v), 0};
+  return c;
+}
+
+std::string component_name(AudioComponent comp) {
+  CFStringRef name = nullptr;
+  if (AudioComponentCopyName(comp, &name) != noErr || !name) return {};
+  std::string s = cf_to_string(name);
+  CFRelease(name);
+  return s;
+}
+
+template <typename F>
+void for_each_effect(F&& f) {
+  for (OSType type : {OSType(kAudioUnitType_Effect), OSType(kAudioUnitType_MusicEffect)}) {
+    AudioComponentDescription d{};
+    d.componentType = type;
+    AudioComponent comp = nullptr;
+    while ((comp = AudioComponentFindNext(comp, &d)) != nullptr) f(comp);
+  }
+}
+
+}  // namespace
+
+std::vector<AuInfo> list_audio_units() {
+  std::vector<AuInfo> out;
+  for_each_effect([&](AudioComponent comp) {
+    AudioComponentDescription d{};
+    AudioComponentGetDescription(comp, &d);
+    out.push_back(AuInfo{component_name(comp), fourcc(d.componentType), fourcc(d.componentSubType),
+                         fourcc(d.componentManufacturer)});
+  });
+  std::sort(out.begin(), out.end(), [](const AuInfo& a, const AuInfo& b) { return a.name < b.name; });
+  return out;
+}
+
+std::unique_ptr<AuProcessor> AuProcessor::create(const std::string& wanted, std::string& error) {
+  AudioComponent exact = nullptr, partial = nullptr;
+  std::string exact_name, partial_name;
+  for_each_effect([&](AudioComponent comp) {
+    const std::string n = component_name(comp);
+    if (!exact && n == wanted) {
+      exact = comp;
+      exact_name = n;
+    } else if (!partial && n.find(wanted) != std::string::npos) {
+      partial = comp;
+      partial_name = n;
+    }
+  });
+  AudioComponent comp = exact ? exact : partial;
+  if (!comp) {
+    error = "no encontré el Audio Unit \"" + wanted + "\" (ver la lista con au-list)";
+    return nullptr;
+  }
+  AudioComponentInstance au = nullptr;
+  const OSStatus st = AudioComponentInstanceNew(comp, &au);
+  if (st != noErr || !au) {
+    error = "no pude abrir \"" + wanted + "\" (error " + std::to_string(st) + ")";
+    return nullptr;
+  }
+  return std::unique_ptr<AuProcessor>(new AuProcessor(au, exact ? exact_name : partial_name));
+}
+
+AuProcessor::~AuProcessor() {
+  if (au_) {
+    if (initialized_) AudioUnitUninitialize(au_);
+    AudioComponentInstanceDispose(au_);
+  }
+}
+
+bool AuProcessor::prepare(double sample_rate, uint32_t max_frames, int channels,
+                          std::string& error) {
+  channels_ = channels;
+  rate_ = sample_rate;
+
+  AudioStreamBasicDescription f{};
+  f.mSampleRate = sample_rate;
+  f.mFormatID = kAudioFormatLinearPCM;
+  f.mFormatFlags = kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved;
+  f.mBytesPerPacket = 4;
+  f.mFramesPerPacket = 1;
+  f.mBytesPerFrame = 4;
+  f.mChannelsPerFrame = UInt32(channels);
+  f.mBitsPerChannel = 32;
+  for (AudioUnitScope scope : {kAudioUnitScope_Input, kAudioUnitScope_Output}) {
+    const OSStatus st = AudioUnitSetProperty(au_, kAudioUnitProperty_StreamFormat, scope, 0, &f,
+                                             sizeof f);
+    if (st != noErr) {
+      error = "\"" + name_ + "\" no acepta " + std::to_string(channels) +
+              " canal(es) (¿versión Mono/Stereo equivocada?), error " + std::to_string(st);
+      return false;
+    }
+  }
+  UInt32 max_slice = std::max<UInt32>(max_frames, 512);
+  AudioUnitSetProperty(au_, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0,
+                       &max_slice, sizeof max_slice);
+
+  AURenderCallbackStruct cb{&AuProcessor::input_callback, this};
+  OSStatus st = AudioUnitSetProperty(au_, kAudioUnitProperty_SetRenderCallback,
+                                     kAudioUnitScope_Input, 0, &cb, sizeof cb);
+  if (st != noErr) {
+    error = "\"" + name_ + "\": no pude conectar la entrada, error " + std::to_string(st);
+    return false;
+  }
+  st = AudioUnitInitialize(au_);
+  if (st != noErr) {
+    error = "\"" + name_ + "\": no se pudo inicializar, error " + std::to_string(st) +
+            " (¿licencia de Waves activa en Waves Central?)";
+    return false;
+  }
+  initialized_ = true;
+
+  in_.assign(size_t(channels), std::vector<float>(max_slice, 0.0f));
+  out_.assign(size_t(channels), std::vector<float>(max_slice, 0.0f));
+  abl_storage_.assign(offsetof(AudioBufferList, mBuffers) + sizeof(AudioBuffer) * size_t(channels),
+                      0);
+  return true;
+}
+
+OSStatus AuProcessor::input_callback(void* ref, AudioUnitRenderActionFlags*, const AudioTimeStamp*,
+                                     UInt32, UInt32 frames, AudioBufferList* io) {
+  auto* self = static_cast<AuProcessor*>(ref);
+  const UInt32 n = std::min<UInt32>(io->mNumberBuffers, UInt32(self->channels_));
+  for (UInt32 c = 0; c < n; ++c) {
+    float* src = self->in_[c].data();
+    if (io->mBuffers[c].mData == nullptr) {
+      io->mBuffers[c].mData = src;  // el plugin acepta nuestro buffer directamente
+    } else {
+      std::memcpy(io->mBuffers[c].mData, src, frames * sizeof(float));
+    }
+    io->mBuffers[c].mDataByteSize = frames * sizeof(float);
+  }
+  return noErr;
+}
+
+void AuProcessor::process(float* const* io, int channels, uint32_t frames) {
+  if (!initialized_) return;
+  const int n = std::min(channels, channels_);
+  for (int c = 0; c < n; ++c) std::memcpy(in_[size_t(c)].data(), io[c], frames * sizeof(float));
+  current_frames_ = frames;
+
+  auto* abl = reinterpret_cast<AudioBufferList*>(abl_storage_.data());
+  abl->mNumberBuffers = UInt32(channels_);
+  for (int c = 0; c < channels_; ++c) {
+    abl->mBuffers[c].mNumberChannels = 1;
+    abl->mBuffers[c].mDataByteSize = frames * sizeof(float);
+    abl->mBuffers[c].mData = out_[size_t(c)].data();
+  }
+  AudioTimeStamp ts{};
+  ts.mSampleTime = sample_time_;
+  ts.mFlags = kAudioTimeStampSampleTimeValid;
+  AudioUnitRenderActionFlags flags = 0;
+  const OSStatus st = AudioUnitRender(au_, &flags, &ts, 0, frames, abl);
+  sample_time_ += frames;
+  if (st != noErr) return;  // si falla, el audio pasa sin procesar
+  for (int c = 0; c < n; ++c) {
+    // El plugin puede devolver sus propios buffers en lugar de los nuestros.
+    const float* src = static_cast<const float*>(abl->mBuffers[c].mData);
+    if (src) std::memcpy(io[c], src, frames * sizeof(float));
+  }
+}
+
+uint32_t AuProcessor::latency_samples() const {
+  Float64 secs = 0;
+  UInt32 size = sizeof secs;
+  if (AudioUnitGetProperty(au_, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0, &secs,
+                           &size) != noErr) {
+    return 0;
+  }
+  return uint32_t(secs * rate_ + 0.5);
+}
+
+std::vector<ParamInfo> AuProcessor::params() const {
+  std::vector<ParamInfo> out;
+  UInt32 size = 0;
+  if (AudioUnitGetPropertyInfo(au_, kAudioUnitProperty_ParameterList, kAudioUnitScope_Global, 0,
+                               &size, nullptr) != noErr ||
+      size == 0) {
+    return out;
+  }
+  std::vector<AudioUnitParameterID> ids(size / sizeof(AudioUnitParameterID));
+  if (AudioUnitGetProperty(au_, kAudioUnitProperty_ParameterList, kAudioUnitScope_Global, 0,
+                           ids.data(), &size) != noErr) {
+    return out;
+  }
+  for (AudioUnitParameterID id : ids) {
+    AudioUnitParameterInfo info{};
+    UInt32 isz = sizeof info;
+    if (AudioUnitGetProperty(au_, kAudioUnitProperty_ParameterInfo, kAudioUnitScope_Global, id,
+                             &info, &isz) != noErr) {
+      continue;
+    }
+    ParamInfo p;
+    p.id = id;
+    if ((info.flags & kAudioUnitParameterFlag_HasCFNameString) && info.cfNameString) {
+      p.name = cf_to_string(info.cfNameString);
+      if (info.flags & kAudioUnitParameterFlag_CFNameRelease) CFRelease(info.cfNameString);
+    } else {
+      p.name = info.name;
+    }
+    p.min = info.minValue;
+    p.max = info.maxValue;
+    p.def = info.defaultValue;
+    out.push_back(p);
+  }
+  return out;
+}
+
+bool AuProcessor::set_param(uint32_t id, float value) {
+  return AudioUnitSetParameter(au_, id, kAudioUnitScope_Global, 0, value, 0) == noErr;
+}
+
+float AuProcessor::get_param(uint32_t id) const {
+  AudioUnitParameterValue v = 0;
+  AudioUnitGetParameter(au_, id, kAudioUnitScope_Global, 0, &v);
+  return v;
+}
+
+}  // namespace dspaes::host
+
+#endif

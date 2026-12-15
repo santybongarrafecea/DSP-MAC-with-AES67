@@ -11,6 +11,7 @@ documento de arquitectura del proyecto.
 
 - Fase 1, reloj PTP: lista (probada con master simulado; falta probar con la CL5).
 - Fase 2, audio AES67 16x16: lista (probada de punta a punta en red local; falta probar con la CL5).
+- Fase 3, plugins Audio Unit (Waves) y procesadores propios en un rack por canales: lista (probada en CI de macOS con plugins de Apple; falta probar con Waves).
 
 ## Fase 1: reloj PTP
 
@@ -125,8 +126,44 @@ python3 tools/fake_master.py --iface-ip <ip de en0>
 
 El segundo debe mostrar pico de -12 dBFS y "faltan 0 muestras".
 
+## Fase 3: plugins
+
+El motor procesa los 16 canales con un "rack" definido en un archivo de texto. Cada línea
+es una cadena de procesadores para uno o más canales:
+
+```
+# canales : procesador [parámetros] ; procesador ...
+1     : hpf 80 ; au "Waves: CLA-76 Mono" "Input=-6"
+2     : gain -3
+3-4   : au "Waves: H-Comp Stereo"
+5     : delay 0.5
+```
+
+- Procesadores propios: `gain <dB>`, `hpf <Hz>`, `delay <ms>`.
+- `au "<nombre>"`: cualquier Audio Unit de efecto instalado (Waves se instala como AU en
+  la Mac). El nombre puede ser una parte del nombre completo. Los parámetros van como
+  `"Nombre=valor"`.
+- Una cadena sobre 2 canales (por ejemplo `3-4`) carga el plugin en estéreo.
+- Compensación de latencia: si un plugin agrega latencia, los demás canales se retrasan lo
+  mismo para que no haya filtro peine al sumar en la consola. Se desactiva con
+  `--no-latency-comp`.
+
+Herramientas:
+
+```
+./build/au-list                         # lista los Audio Units instalados
+./build/au-list Waves                   # filtra por nombre
+./build/au-list --params "CLA-76 Mono"  # parámetros y latencia de un plugin
+./build/aes67-dsp --iface en0 --rx "CL5" --tx-name "Mac DSP" --rack rack.txt
+```
+
+Al arrancar, `aes67-dsp` muestra la cadena de cada canal, la latencia de cada plugin y la
+latencia total con plugins.
+
+Waves necesita la licencia activada en Waves Central en la misma Mac. Si el plugin no
+encuentra la licencia, carga pero queda en silencio o muestra un aviso.
+
 ## Próximas fases
 
-3. Host de plugins (AU y VST3, para usar Waves) dentro del motor, y pruebas de horas sin
-   clicks con medición de latencia real.
-4. Servidor de control por WebSocket y UI web.
+4. Servidor de control por WebSocket y UI web (cambiar parámetros y cadenas en vivo).
+5. Pruebas de horas sin clicks y medición de latencia real con la CL5.

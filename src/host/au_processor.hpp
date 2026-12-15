@@ -1,0 +1,57 @@
+// Host de Audio Units (AUv2) en macOS. Así se cargan los plugins Waves en la Mac.
+#pragma once
+
+#if defined(__APPLE__)
+
+#include <AudioToolbox/AudioToolbox.h>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "host/processor.hpp"
+
+namespace dspaes::host {
+
+struct AuInfo {
+  std::string name;  // "Waves: CLA-76 Stereo"
+  std::string type, subtype, manufacturer;  // códigos de 4 letras
+};
+
+// Lista los efectos Audio Unit instalados (tipos aufx y aumf).
+std::vector<AuInfo> list_audio_units();
+
+class AuProcessor : public Processor {
+ public:
+  // Busca por nombre: exacto primero, si no el primero que contenga el texto.
+  static std::unique_ptr<AuProcessor> create(const std::string& name, std::string& error);
+  ~AuProcessor() override;
+
+  std::string name() const override { return name_; }
+  bool prepare(double sample_rate, uint32_t max_frames, int channels, std::string& error) override;
+  void process(float* const* io, int channels, uint32_t frames) override;
+  uint32_t latency_samples() const override;
+  std::vector<ParamInfo> params() const override;
+  bool set_param(uint32_t id, float value) override;
+  float get_param(uint32_t id) const override;
+
+ private:
+  AuProcessor(AudioComponentInstance au, std::string name) : au_(au), name_(std::move(name)) {}
+  static OSStatus input_callback(void* ref, AudioUnitRenderActionFlags* flags,
+                                 const AudioTimeStamp* ts, UInt32 bus, UInt32 frames,
+                                 AudioBufferList* io);
+
+  AudioComponentInstance au_ = nullptr;
+  std::string name_;
+  bool initialized_ = false;
+  int channels_ = 0;
+  double rate_ = 48000;
+  Float64 sample_time_ = 0;
+  std::vector<std::vector<float>> in_, out_;
+  std::vector<uint8_t> abl_storage_;
+  uint32_t current_frames_ = 0;
+};
+
+}  // namespace dspaes::host
+
+#endif

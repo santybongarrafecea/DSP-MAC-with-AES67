@@ -19,7 +19,13 @@ add_library(aes67_ptp
   src/aes67/rx_buffer.cpp
   src/engine/aes67_engine.cpp
   src/engine/discovery.cpp
+  src/host/builtin.cpp
+  src/host/rack.cpp
 )
+if(APPLE)
+  target_sources(aes67_ptp PRIVATE src/host/au_processor.cpp)
+  target_link_libraries(aes67_ptp PUBLIC "-framework AudioToolbox" "-framework CoreFoundation")
+endif()
 find_package(Threads REQUIRED)
 target_link_libraries(aes67_ptp PUBLIC Threads::Threads)
 target_include_directories(aes67_ptp PUBLIC src)
@@ -31,10 +37,20 @@ add_executable(aes67-sapls tools/aes67_sapls.cpp)
 target_link_libraries(aes67-sapls PRIVATE aes67_ptp)
 add_executable(aes67-dsp tools/aes67_dsp.cpp)
 target_link_libraries(aes67-dsp PRIVATE aes67_ptp)
+if(APPLE)
+  add_executable(au-list tools/au_list.cpp)
+  target_link_libraries(au-list PRIVATE aes67_ptp)
+endif()
 
 enable_testing()
-foreach(t test_messages test_servo test_slave test_aes67)
+foreach(t test_messages test_servo test_slave test_aes67 test_rack)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE aes67_ptp)
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
+
+if(APPLE)
+  add_executable(test_au tests/test_au.cpp)
+  target_link_libraries(test_au PRIVATE aes67_ptp)
+  add_test(NAME test_au COMMAND test_au)
+endif()

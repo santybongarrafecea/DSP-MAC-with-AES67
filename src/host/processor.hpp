@@ -1,0 +1,43 @@
+// Interfaz común para todo lo que procesa audio en el rack: plugins Audio Unit
+// (Waves y otros) y procesadores propios simples.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace dspaes::host {
+
+struct ParamInfo {
+  uint32_t id = 0;
+  std::string name;
+  float min = 0, max = 1, def = 0;
+  std::string unit;
+};
+
+class Processor {
+ public:
+  virtual ~Processor() = default;
+  virtual std::string name() const = 0;
+  // Se llama una vez, fuera del hilo de audio.
+  virtual bool prepare(double sample_rate, uint32_t max_frames, int channels,
+                       std::string& error) = 0;
+  // Hilo de audio. Procesa en el lugar: io[c][i].
+  virtual void process(float* const* io, int channels, uint32_t frames) = 0;
+  virtual uint32_t latency_samples() const { return 0; }
+  virtual std::vector<ParamInfo> params() const { return {}; }
+  virtual bool set_param(uint32_t /*id*/, float /*value*/) { return false; }
+  virtual float get_param(uint32_t /*id*/) const { return 0; }
+};
+
+// Crea un procesador a partir de su tipo y argumentos, como aparecen en el archivo de rack:
+//   gain -3        hpf 80        delay 48        au "Waves: CLA-76 Stereo"
+std::unique_ptr<Processor> create_processor(const std::string& type,
+                                            const std::vector<std::string>& args,
+                                            std::string& error);
+
+// Busca un parámetro por nombre (sin distinguir mayúsculas, alcanza con una parte).
+bool set_param_by_name(Processor& p, const std::string& name, float value, std::string& error);
+
+}  // namespace dspaes::host
