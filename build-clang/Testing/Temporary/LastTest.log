@@ -1,0 +1,54 @@
+Start testing: Dec 15 15:06 UTC
+----------------------------------------------------------
+1/3 Testing: test_messages
+1/3 Test: test_messages
+Command: "/home/user/dsp-mac-with-aes67/build-clang/test_messages"
+Directory: /home/user/dsp-mac-with-aes67/build-clang
+"test_messages" start time: Dec 15 15:06 UTC
+Output:
+----------------------------------------------------------
+OK
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"test_messages" end time: Dec 15 15:06 UTC
+"test_messages" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/3 Testing: test_servo
+2/3 Test: test_servo
+Command: "/home/user/dsp-mac-with-aes67/build-clang/test_servo"
+Directory: /home/user/dsp-mac-with-aes67/build-clang
+"test_servo" start time: Dec 15 15:06 UTC
+Output:
+----------------------------------------------------------
+error de predicción: 4.5 us, deriva 12.762 ppm, sigma 19.9 us
+OK
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"test_servo" end time: Dec 15 15:06 UTC
+"test_servo" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/3 Testing: test_slave
+3/3 Test: test_slave
+Command: "/home/user/dsp-mac-with-aes67/build-clang/test_slave"
+Directory: /home/user/dsp-mac-with-aes67/build-clang
+"test_slave" start time: Dec 15 15:06 UTC
+Output:
+----------------------------------------------------------
+estado=2 delay=49.0 us deriva=8.10 ppm sigma=15.8 us
+error del tiempo PTP estimado: 1.0 us
+OK
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"test_slave" end time: Dec 15 15:06 UTC
+"test_slave" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 15 15:06 UTC

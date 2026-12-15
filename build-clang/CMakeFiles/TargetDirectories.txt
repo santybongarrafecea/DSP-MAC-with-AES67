@@ -1,0 +1,8 @@
+/home/user/dsp-mac-with-aes67/build-clang/CMakeFiles/aes67_ptp.dir
+/home/user/dsp-mac-with-aes67/build-clang/CMakeFiles/ptpmon.dir
+/home/user/dsp-mac-with-aes67/build-clang/CMakeFiles/test_messages.dir
+/home/user/dsp-mac-with-aes67/build-clang/CMakeFiles/test_servo.dir
+/home/user/dsp-mac-with-aes67/build-clang/CMakeFiles/test_slave.dir
+/home/user/dsp-mac-with-aes67/build-clang/CMakeFiles/test.dir
+/home/user/dsp-mac-with-aes67/build-clang/CMakeFiles/edit_cache.dir
+/home/user/dsp-mac-with-aes67/build-clang/CMakeFiles/rebuild_cache.dir

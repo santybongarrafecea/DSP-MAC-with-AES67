@@ -1,0 +1,15 @@
+# ninja log v5
+1	76	1797347162029457759	CMakeFiles/aes67_ptp.dir/src/net/local_clock.cpp.o	d94cd490d5197d63
+76	360	1797347162321457769	CMakeFiles/test_messages.dir/tests/test_messages.cpp.o	bfb91968049e21ad
+0	396	1797347162345457770	CMakeFiles/aes67_ptp.dir/src/ptp/messages.cpp.o	de65287379848781
+3	515	1797347162469457775	CMakeFiles/ptpmon.dir/tools/ptpmon.cpp.o	367a0926f0a43b45
+1	520	1797347162481457775	CMakeFiles/aes67_ptp.dir/src/net/ptp_sockets.cpp.o	2bd83c73276ac3b9
+0	591	1797347162549457777	CMakeFiles/aes67_ptp.dir/src/ptp/servo.cpp.o	e55ef1ed98098926
+1	606	1797347162565457778	CMakeFiles/aes67_ptp.dir/src/ptp/slave.cpp.o	1e0d5b94b3d10143
+606	730	1797347162685124226	libaes67_ptp.a	cbde4cd7640840bc
+731	792	1797347162755231800	test_messages	8ff807c103950bfb
+360	793	1797347162755244674	CMakeFiles/test_servo.dir/tests/test_servo.cpp.o	6d8b55f9ec132afb
+730	793	1797347162756862790	ptpmon	7c5421efef5025de
+793	853	1797347162815871778	test_servo	cfd0c45ab14a613f
+396	910	1797347162869457789	CMakeFiles/test_slave.dir/tests/test_slave.cpp.o	b8b8d364063fb144
+911	973	1797347162936556123	test_slave	aba89798235518d4
