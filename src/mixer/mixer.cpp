@@ -1,0 +1,382 @@
+#include "mixer/mixer.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <thread>
+
+namespace dspaes::mixer {
+
+std::unique_ptr<host::Processor> default_factory(const CatalogEntry& e, int channels,
+                                                 std::string& error) {
+  (void)channels;
+  if (e.id.rfind("builtin:", 0) == 0) {
+    return host::create_processor(e.id.substr(8), {}, error);
+  }
+  if (e.id.rfind("au:", 0) == 0) {
+    const std::string v = pick_variant(e, channels);
+    if (v.empty()) {
+      error = "el plugin " + e.name + " no tiene variantes instaladas";
+      return nullptr;
+    }
+    return host::create_processor("au", {v}, error);
+  }
+  error = "plugin desconocido: " + e.id;
+  return nullptr;
+}
+
+Mixer::Mixer(int strips, int inputs, double sample_rate, uint32_t max_frames)
+    : inputs_(inputs),
+      rate_(sample_rate),
+      max_frames_(max_frames),
+      model_(size_t(strips)),
+      ctl_(new StripCtl[size_t(strips)]),
+      factory_(default_factory),
+      scratch_(size_t(strips), std::vector<float>(max_frames, 0.0f)),
+      last_meter_(std::chrono::steady_clock::now()) {
+  for (int s = 0; s < strips; ++s) {
+    model_[size_t(s)].name = "Canal " + std::to_string(s + 1);
+    ctl_[size_t(s)].input = s < inputs ? s : -1;
+  }
+  std::lock_guard<std::mutex> lk(mutex_);
+  publish();
+}
+
+Mixer::~Mixer() { delete graph_.exchange(nullptr); }
+
+void Mixer::set_catalog(std::vector<CatalogEntry> c) {
+  std::lock_guard<std::mutex> lk(mutex_);
+  catalog_ = std::move(c);
+}
+
+void Mixer::set_factory(ProcessorFactory f) {
+  std::lock_guard<std::mutex> lk(mutex_);
+  factory_ = std::move(f);
+}
+
+std::vector<CatalogEntry> Mixer::catalog() const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  return catalog_;
+}
+
+bool Mixer::check(int strip, int slot, std::string& error) const {
+  if (strip < 0 || strip >= int(model_.size())) {
+    error = "canal inválido: " + std::to_string(strip + 1);
+    return false;
+  }
+  if (slot < -1 || slot >= kSlots) {
+    error = "slot inválido: " + std::to_string(slot + 1);
+    return false;
+  }
+  return true;
+}
+
+uint32_t Mixer::strip_latency(const StripModel& s) const {
+  uint32_t l = 0;
+  for (const auto& sl : s.slots) {
+    if (sl.proc) l += sl.proc->latency_samples();
+  }
+  return l;
+}
+
+void Mixer::publish() {
+  // Compensación por grupo: todos los canales del grupo salen con la latencia del más lento.
+  std::array<uint32_t, kGroups + 1> group_max{};
+  for (const auto& s : model_) {
+    if (s.group > 0) group_max[size_t(s.group)] = std::max(group_max[size_t(s.group)], strip_latency(s));
+  }
+  for (auto& s : model_) {
+    const uint32_t want = s.group > 0 ? group_max[size_t(s.group)] - strip_latency(s) : 0;
+    if (want != s.comp_samples || (want > 0 && !s.comp)) {
+      s.comp_samples = want;
+      s.comp.reset();
+      if (want > 0) {
+        auto d = std::make_shared<host::DelayProcessor>(want);
+        std::string e;
+        d->prepare(rate_, max_frames_, 1, e);
+        s.comp = std::move(d);
+      }
+    }
+  }
+
+  auto* g = new Graph;
+  g->strips.resize(model_.size());
+  for (size_t i = 0; i < model_.size(); ++i) {
+    for (int j = 0; j < kSlots; ++j) {
+      g->strips[i].slots[size_t(j)].proc = model_[i].slots[size_t(j)].proc;
+      g->strips[i].slots[size_t(j)].byp = model_[i].slots[size_t(j)].byp;
+    }
+    g->strips[i].comp = model_[i].comp;
+  }
+  Graph* old = graph_.exchange(g);
+  // Esperar a que el hilo de audio suelte el grafo viejo antes de borrarlo.
+  while (old && in_use_.load() == old) std::this_thread::sleep_for(std::chrono::microseconds(50));
+  delete old;
+}
+
+bool Mixer::insert(int strip, int slot, const std::string& plugin_id, std::string& error) {
+  if (!check(strip, slot, error) || slot < 0) {
+    if (error.empty()) error = "slot inválido";
+    return false;
+  }
+  CatalogEntry entry;
+  ProcessorFactory factory;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    const auto it = std::find_if(catalog_.begin(), catalog_.end(),
+                                 [&](const CatalogEntry& e) { return e.id == plugin_id; });
+    if (it == catalog_.end()) {
+      error = "no encuentro el plugin " + plugin_id;
+      return false;
+    }
+    entry = *it;
+    factory = factory_;
+  }
+  // Cargar un plugin puede tardar: se hace sin bloquear el resto del control.
+  std::unique_ptr<host::Processor> p = factory(entry, 1, error);
+  if (!p) return false;
+  if (!p->prepare(rate_, max_frames_, 1, error)) return false;
+  std::shared_ptr<host::DelayProcessor> byp;
+  if (p->latency_samples() > 0) {
+    byp = std::make_shared<host::DelayProcessor>(p->latency_samples());
+    std::string e;
+    byp->prepare(rate_, max_frames_, 1, e);
+  }
+  std::lock_guard<std::mutex> lk(mutex_);
+  auto& sm = model_[size_t(strip)].slots[size_t(slot)];
+  sm.id = entry.id;
+  sm.name = entry.name;
+  sm.proc = std::shared_ptr<host::Processor>(std::move(p));
+  sm.byp = std::move(byp);
+  auto& sc = ctl_[size_t(strip)].slots[size_t(slot)];
+  sc.bypass = false;
+  sc.last_ns = sc.ns.load();
+  sc.load = 0;
+  publish();
+  return true;
+}
+
+bool Mixer::remove(int strip, int slot, std::string& error) {
+  if (!check(strip, slot, error) || slot < 0) return false;
+  std::lock_guard<std::mutex> lk(mutex_);
+  auto& sm = model_[size_t(strip)].slots[size_t(slot)];
+  if (!sm.proc) return true;
+  sm = SlotModel{};
+  ctl_[size_t(strip)].slots[size_t(slot)].bypass = false;
+  ctl_[size_t(strip)].slots[size_t(slot)].load = 0;
+  publish();
+  return true;
+}
+
+bool Mixer::move(int strip, int from, int to, std::string& error) {
+  if (!check(strip, from, error) || !check(strip, to, error) || from < 0 || to < 0) return false;
+  if (from == to) return true;
+  std::lock_guard<std::mutex> lk(mutex_);
+  auto& slots = model_[size_t(strip)].slots;
+  auto& ctl = ctl_[size_t(strip)].slots;
+  std::swap(slots[size_t(from)], slots[size_t(to)]);
+  const bool a = ctl[size_t(from)].bypass.load(), b = ctl[size_t(to)].bypass.load();
+  ctl[size_t(from)].bypass = b;
+  ctl[size_t(to)].bypass = a;
+  std::swap(ctl[size_t(from)].load, ctl[size_t(to)].load);
+  for (auto i : {from, to}) ctl[size_t(i)].last_ns = ctl[size_t(i)].ns.load();
+  publish();
+  return true;
+}
+
+bool Mixer::set_slot_bypass(int strip, int slot, bool v, std::string& error) {
+  if (!check(strip, slot, error) || slot < 0) return false;
+  ctl_[size_t(strip)].slots[size_t(slot)].bypass = v;
+  return true;
+}
+
+bool Mixer::set_strip_bypass(int strip, bool v, std::string& error) {
+  if (!check(strip, -1, error)) return false;
+  ctl_[size_t(strip)].bypass = v;
+  return true;
+}
+
+bool Mixer::set_mute(int strip, bool v, std::string& error) {
+  if (!check(strip, -1, error)) return false;
+  ctl_[size_t(strip)].mute = v;
+  return true;
+}
+
+bool Mixer::set_input(int strip, int input, std::string& error) {
+  if (!check(strip, -1, error)) return false;
+  if (input < -1 || input >= inputs_) {
+    error = "entrada inválida: " + std::to_string(input + 1);
+    return false;
+  }
+  ctl_[size_t(strip)].input = input;
+  return true;
+}
+
+bool Mixer::set_name(int strip, const std::string& name, std::string& error) {
+  if (!check(strip, -1, error)) return false;
+  std::lock_guard<std::mutex> lk(mutex_);
+  model_[size_t(strip)].name = name.substr(0, 32);
+  return true;
+}
+
+bool Mixer::set_group(int strip, int group, std::string& error) {
+  if (!check(strip, -1, error)) return false;
+  if (group < 0 || group > kGroups) {
+    error = "grupo de delay inválido: " + std::to_string(group);
+    return false;
+  }
+  std::lock_guard<std::mutex> lk(mutex_);
+  model_[size_t(strip)].group = group;
+  publish();
+  return true;
+}
+
+bool Mixer::params(int strip, int slot, std::vector<host::ParamInfo>& out,
+                   std::vector<float>& values, std::string& error) const {
+  if (!check(strip, slot, error) || slot < 0) return false;
+  std::lock_guard<std::mutex> lk(mutex_);
+  const auto& sm = model_[size_t(strip)].slots[size_t(slot)];
+  if (!sm.proc) {
+    error = "el slot está vacío";
+    return false;
+  }
+  out = sm.proc->params();
+  values.clear();
+  for (const auto& p : out) values.push_back(sm.proc->get_param(p.id));
+  return true;
+}
+
+bool Mixer::set_param(int strip, int slot, uint32_t id, float value, std::string& error) {
+  if (!check(strip, slot, error) || slot < 0) return false;
+  std::lock_guard<std::mutex> lk(mutex_);
+  const auto& sm = model_[size_t(strip)].slots[size_t(slot)];
+  if (!sm.proc) {
+    error = "el slot está vacío";
+    return false;
+  }
+  if (!sm.proc->set_param(id, value)) {
+    error = "no pude cambiar el parámetro " + std::to_string(id);
+    return false;
+  }
+  return true;
+}
+
+std::vector<StripInfo> Mixer::info() const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  std::vector<StripInfo> out(model_.size());
+  for (size_t i = 0; i < model_.size(); ++i) {
+    const auto& m = model_[i];
+    auto& o = out[i];
+    o.name = m.name;
+    o.group = m.group;
+    o.input = ctl_[i].input;
+    o.mute = ctl_[i].mute;
+    o.bypass = ctl_[i].bypass;
+    o.latency = strip_latency(m);
+    o.comp = m.comp_samples;
+    for (int j = 0; j < kSlots; ++j) {
+      const auto& s = m.slots[size_t(j)];
+      auto& so = o.slots[size_t(j)];
+      so.used = bool(s.proc);
+      if (!so.used) continue;
+      so.id = s.id;
+      so.name = s.name;
+      so.bypass = ctl_[i].slots[size_t(j)].bypass;
+      so.latency = s.proc->latency_samples();
+    }
+  }
+  return out;
+}
+
+Meters Mixer::read_meters() {
+  std::lock_guard<std::mutex> lk(mutex_);
+  const auto now = std::chrono::steady_clock::now();
+  const double elapsed = std::chrono::duration<double, std::nano>(now - last_meter_).count();
+  last_meter_ = now;
+  Meters m;
+  const size_t n = model_.size();
+  m.in_peak.resize(n);
+  m.out_peak.resize(n);
+  m.load.resize(n);
+  for (size_t i = 0; i < n; ++i) {
+    auto& c = ctl_[i];
+    m.in_peak[i] = c.in_peak.exchange(0.0f);
+    m.out_peak[i] = c.out_peak.exchange(0.0f);
+    for (int j = 0; j < kSlots; ++j) {
+      auto& s = c.slots[size_t(j)];
+      const uint64_t ns = s.ns.load();
+      const double inst = elapsed > 0 ? double(ns - s.last_ns) / elapsed : 0.0;
+      s.last_ns = ns;
+      // Suavizado: la carga real de un plugin varía bloque a bloque.
+      s.load = model_[i].slots[size_t(j)].proc ? float(0.8 * s.load + 0.2 * inst) : 0.0f;
+      m.load[i][size_t(j)] = s.load;
+      m.total_load += s.load;
+    }
+  }
+  return m;
+}
+
+void Mixer::process(const float* const* in, int in_channels, float* const* out, int out_channels,
+                    uint32_t frames) {
+  Graph* g;
+  do {
+    g = graph_.load();
+    in_use_.store(g);
+  } while (graph_.load() != g);
+
+  if (frames > max_frames_) frames = max_frames_;
+  const float ramp = 1.0f / (0.002f * float(rate_));  // mute en 2 ms, sin clicks
+  const size_t n = std::min(g->strips.size(), size_t(out_channels));
+  for (size_t s = 0; s < n; ++s) {
+    auto& c = ctl_[s];
+    auto& gs = g->strips[s];
+    float* buf = scratch_[s].data();
+    const int input = c.input.load(std::memory_order_relaxed);
+    float pk = 0;
+    if (input >= 0 && input < in_channels) {
+      const float* src = in[input];
+      for (uint32_t i = 0; i < frames; ++i) {
+        buf[i] = src[i];
+        pk = std::max(pk, std::fabs(src[i]));
+      }
+    } else {
+      std::fill(buf, buf + frames, 0.0f);
+    }
+    if (pk > c.in_peak.load(std::memory_order_relaxed)) c.in_peak.store(pk, std::memory_order_relaxed);
+
+    float* io[1] = {buf};
+    const bool strip_byp = c.bypass.load(std::memory_order_relaxed);
+    for (int j = 0; j < kSlots; ++j) {
+      auto& sl = gs.slots[size_t(j)];
+      if (!sl.proc) continue;
+      if (strip_byp || c.slots[size_t(j)].bypass.load(std::memory_order_relaxed)) {
+        if (sl.byp) sl.byp->process(io, 1, frames);
+        continue;
+      }
+      const auto t0 = std::chrono::steady_clock::now();
+      sl.proc->process(io, 1, frames);
+      const auto t1 = std::chrono::steady_clock::now();
+      c.slots[size_t(j)].ns.fetch_add(
+          uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),
+          std::memory_order_relaxed);
+    }
+    if (gs.comp) gs.comp->process(io, 1, frames);
+
+    const float target = c.mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
+    float gain = c.gain;
+    float opk = 0;
+    float* dst = out[s];
+    for (uint32_t i = 0; i < frames; ++i) {
+      if (gain < target) gain = std::min(target, gain + ramp);
+      else if (gain > target) gain = std::max(target, gain - ramp);
+      const float v = buf[i] * gain;
+      dst[i] = v;
+      opk = std::max(opk, std::fabs(v));
+    }
+    c.gain = gain;
+    if (opk > c.out_peak.load(std::memory_order_relaxed)) c.out_peak.store(opk, std::memory_order_relaxed);
+  }
+  for (size_t s = n; s < size_t(out_channels); ++s) std::fill(out[s], out[s] + frames, 0.0f);
+  in_use_.store(nullptr);
+}
+
+}  // namespace dspaes::mixer

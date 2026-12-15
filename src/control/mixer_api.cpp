@@ -1,0 +1,348 @@
+#include "control/mixer_api.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
+namespace dspaes::control {
+
+using util::Json;
+
+namespace {
+std::string error_msg(const std::string& m) {
+  Json j = Json::object();
+  j["type"] = "error";
+  j["message"] = m;
+  return j.dump();
+}
+double to_db(float x) { return x > 1e-6f ? std::round(200.0 * std::log10(double(x))) / 10.0 : -120.0; }
+}  // namespace
+
+Json MixerApi::strips_json() const {
+  Json arr = Json::array();
+  const auto info = mixer_.info();
+  for (size_t i = 0; i < info.size(); ++i) {
+    const auto& s = info[i];
+    Json o = Json::object();
+    o["index"] = int(i);
+    o["name"] = s.name;
+    o["input"] = s.input;
+    o["mute"] = s.mute;
+    o["bypass"] = s.bypass;
+    o["group"] = s.group;
+    o["latency"] = s.latency;
+    o["comp"] = s.comp;
+    Json slots = Json::array();
+    for (const auto& sl : s.slots) {
+      if (!sl.used) {
+        slots.push_back(Json());
+        continue;
+      }
+      Json so = Json::object();
+      so["id"] = sl.id;
+      so["name"] = sl.name;
+      so["bypass"] = sl.bypass;
+      so["latency"] = sl.latency;
+      slots.push_back(so);
+    }
+    o["slots"] = slots;
+    arr.push_back(o);
+  }
+  return arr;
+}
+
+std::string MixerApi::state_message() const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  Json j = Json::object();
+  j["type"] = "state";
+  j["strips"] = strips_json();
+  Json inputs = Json::array();
+  for (int i = 0; i < mixer_.input_count(); ++i) {
+    Json in = Json::object();
+    in["index"] = i;
+    in["label"] = size_t(i) < input_labels_.size() ? input_labels_[size_t(i)]
+                                                   : "Entrada " + std::to_string(i + 1);
+    inputs.push_back(in);
+  }
+  j["inputs"] = inputs;
+  j["slots"] = mixer::kSlots;
+  j["groups"] = mixer::kGroups;
+  j["sample_rate"] = mixer_.sample_rate();
+  j["info"] = info_;
+  Json scenes = Json::array();
+  for (size_t i = 0; i < scenes_.size(); ++i) {
+    Json s = Json::object();
+    s["index"] = int(i);
+    s["name"] = scenes_[i].name;
+    s["empty"] = scenes_[i].snap.is_null();
+    scenes.push_back(s);
+  }
+  j["scenes"] = scenes;
+  j["scene"] = current_scene_;
+  return j.dump();
+}
+
+std::string MixerApi::meters_message() {
+  const auto m = mixer_.read_meters();
+  Json j = Json::object();
+  j["type"] = "meters";
+  Json in = Json::array(), out = Json::array(), load = Json::array();
+  for (size_t i = 0; i < m.in_peak.size(); ++i) {
+    in.push_back(to_db(m.in_peak[i]));
+    out.push_back(to_db(m.out_peak[i]));
+    Json l = Json::array();
+    for (float v : m.load[i]) l.push_back(std::round(double(v) * 10000.0) / 10000.0);
+    load.push_back(l);
+  }
+  j["in"] = in;
+  j["out"] = out;
+  j["load"] = load;
+  j["total_load"] = std::round(double(m.total_load) * 10000.0) / 10000.0;
+  return j.dump();
+}
+
+std::string MixerApi::catalog_message() const {
+  Json j = Json::object();
+  j["type"] = "catalog";
+  Json arr = Json::array();
+  for (const auto& e : mixer_.catalog()) {
+    Json o = Json::object();
+    o["id"] = e.id;
+    o["name"] = e.name;
+    o["maker"] = e.maker;
+    arr.push_back(o);
+  }
+  j["plugins"] = arr;
+  return j.dump();
+}
+
+Json MixerApi::snapshot() const {
+  Json snap = Json::object();
+  Json strips = Json::array();
+  const auto info = mixer_.info();
+  for (size_t i = 0; i < info.size(); ++i) {
+    const auto& s = info[i];
+    Json o = Json::object();
+    o["name"] = s.name;
+    o["input"] = s.input;
+    o["mute"] = s.mute;
+    o["bypass"] = s.bypass;
+    o["group"] = s.group;
+    Json slots = Json::array();
+    for (int j = 0; j < mixer::kSlots; ++j) {
+      const auto& sl = s.slots[size_t(j)];
+      if (!sl.used) {
+        slots.push_back(Json());
+        continue;
+      }
+      Json so = Json::object();
+      so["id"] = sl.id;
+      so["bypass"] = sl.bypass;
+      std::vector<host::ParamInfo> ps;
+      std::vector<float> vals;
+      std::string e;
+      Json params = Json::object();
+      if (mixer_.params(int(i), j, ps, vals, e)) {
+        for (size_t k = 0; k < ps.size(); ++k) params[std::to_string(ps[k].id)] = vals[k];
+      }
+      so["params"] = params;
+      slots.push_back(so);
+    }
+    o["slots"] = slots;
+    strips.push_back(o);
+  }
+  snap["strips"] = strips;
+  return snap;
+}
+
+bool MixerApi::apply(const Json& snap, std::string& error) {
+  const auto cur = mixer_.info();
+  const auto& strips = snap.get("strips");
+  std::string first_error;
+  auto note = [&](const std::string& e) {
+    if (first_error.empty()) first_error = e;
+  };
+  for (size_t i = 0; i < strips.size() && i < cur.size(); ++i) {
+    const auto& o = strips[i];
+    const int s = int(i);
+    std::string e;
+    if (o.has("name")) mixer_.set_name(s, o.get("name").as_string(), e);
+    if (o.has("input") && !mixer_.set_input(s, o.get("input").as_int(-1), e)) note(e);
+    mixer_.set_mute(s, o.get("mute").as_bool(), e);
+    mixer_.set_strip_bypass(s, o.get("bypass").as_bool(), e);
+    if (!mixer_.set_group(s, o.get("group").as_int(0), e)) note(e);
+    const auto& slots = o.get("slots");
+    for (int j = 0; j < mixer::kSlots; ++j) {
+      const auto& so = slots[size_t(j)];
+      const auto& have = cur[i].slots[size_t(j)];
+      if (so.is_null()) {
+        if (have.used) mixer_.remove(s, j, e);
+        continue;
+      }
+      const std::string id = so.get("id").as_string();
+      // Si ya está el mismo plugin, solo se cambian los parámetros (no se recarga).
+      if (!have.used || have.id != id) {
+        if (!mixer_.insert(s, j, id, e)) {
+          note("canal " + std::to_string(s + 1) + ", slot " + std::to_string(j + 1) + ": " + e);
+          mixer_.remove(s, j, e);
+          continue;
+        }
+      }
+      mixer_.set_slot_bypass(s, j, so.get("bypass").as_bool(), e);
+      for (const auto& [k, v] : so.get("params").members()) {
+        mixer_.set_param(s, j, uint32_t(std::stoul(k)), float(v.as_number()), e);
+      }
+    }
+  }
+  error = first_error;
+  return first_error.empty();
+}
+
+bool MixerApi::load_file(std::string& error) {
+  if (state_file_.empty()) return true;
+  std::ifstream f(state_file_);
+  if (!f) return true;  // primera vez: no hay archivo todavía
+  std::stringstream ss;
+  ss << f.rdbuf();
+  Json j;
+  if (!Json::parse(ss.str(), j, error)) {
+    error = state_file_ + ": " + error;
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    scenes_.clear();
+    for (const auto& sc : j.get("scenes").items()) {
+      scenes_.push_back({sc.get("name").as_string(), sc.get("snapshot")});
+    }
+    current_scene_ = j.get("scene").as_int(-1);
+  }
+  return apply(j.get("current"), error);
+}
+
+bool MixerApi::save_file(std::string& error) const {
+  if (state_file_.empty()) return true;
+  Json j = Json::object();
+  j["version"] = 1;
+  j["current"] = snapshot();
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    Json scenes = Json::array();
+    for (const auto& sc : scenes_) {
+      Json o = Json::object();
+      o["name"] = sc.name;
+      o["snapshot"] = sc.snap;
+      scenes.push_back(o);
+    }
+    j["scenes"] = scenes;
+    j["scene"] = current_scene_;
+  }
+  const std::string tmp = state_file_ + ".tmp";
+  {
+    std::ofstream f(tmp);
+    if (!f) {
+      error = "no pude escribir " + tmp;
+      return false;
+    }
+    f << j.dump() << "\n";
+  }
+  if (std::rename(tmp.c_str(), state_file_.c_str()) != 0) {
+    error = "no pude reemplazar " + state_file_;
+    return false;
+  }
+  return true;
+}
+
+std::string MixerApi::handle(const std::string& text, bool& changed) {
+  changed = false;
+  Json m;
+  std::string err;
+  if (!Json::parse(text, m, err)) return error_msg("JSON inválido: " + err);
+  const std::string cmd = m.get("cmd").as_string();
+  const int strip = m.get("strip").as_int(-1);
+  const int slot = m.get("slot").as_int(-1);
+  bool ok = true;
+
+  if (cmd == "strip.set") {
+    if (m.has("name")) ok = ok && mixer_.set_name(strip, m.get("name").as_string(), err);
+    if (m.has("mute")) ok = ok && mixer_.set_mute(strip, m.get("mute").as_bool(), err);
+    if (m.has("bypass")) ok = ok && mixer_.set_strip_bypass(strip, m.get("bypass").as_bool(), err);
+    if (m.has("input")) ok = ok && mixer_.set_input(strip, m.get("input").as_int(-1), err);
+    if (m.has("group")) ok = ok && mixer_.set_group(strip, m.get("group").as_int(0), err);
+  } else if (cmd == "slot.insert") {
+    ok = mixer_.insert(strip, slot, m.get("plugin").as_string(), err);
+  } else if (cmd == "slot.remove") {
+    ok = mixer_.remove(strip, slot, err);
+  } else if (cmd == "slot.move") {
+    ok = mixer_.move(strip, m.get("from").as_int(-1), m.get("to").as_int(-1), err);
+  } else if (cmd == "slot.bypass") {
+    ok = mixer_.set_slot_bypass(strip, slot, m.get("value").as_bool(), err);
+  } else if (cmd == "slot.param") {
+    ok = mixer_.set_param(strip, slot, uint32_t(m.get("id").as_int()), float(m.get("value").as_number()),
+                          err);
+    if (ok) {
+      std::string e;
+      save_file(e);
+      return "";  // los parámetros no cambian el estado visible
+    }
+  } else if (cmd == "slot.params") {
+    std::vector<host::ParamInfo> ps;
+    std::vector<float> vals;
+    if (!mixer_.params(strip, slot, ps, vals, err)) return error_msg(err);
+    Json j = Json::object();
+    j["type"] = "params";
+    j["strip"] = strip;
+    j["slot"] = slot;
+    Json arr = Json::array();
+    for (size_t k = 0; k < ps.size(); ++k) {
+      Json p = Json::object();
+      p["id"] = ps[k].id;
+      p["name"] = ps[k].name;
+      p["min"] = ps[k].min;
+      p["max"] = ps[k].max;
+      p["default"] = ps[k].def;
+      p["unit"] = ps[k].unit;
+      p["value"] = vals[k];
+      arr.push_back(p);
+    }
+    j["params"] = arr;
+    return j.dump();
+  } else if (cmd == "catalog") {
+    return catalog_message();
+  } else if (cmd == "scene.save") {
+    const int idx = m.get("index").as_int(-1);
+    if (idx < 0 || idx >= 99) return error_msg("número de escena inválido");
+    Json snap = snapshot();
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (scenes_.size() <= size_t(idx)) scenes_.resize(size_t(idx) + 1);
+    auto& sc = scenes_[size_t(idx)];
+    if (m.has("name")) sc.name = m.get("name").as_string();
+    if (sc.name.empty()) sc.name = "Escena " + std::to_string(idx + 1);
+    sc.snap = std::move(snap);
+    current_scene_ = idx;
+  } else if (cmd == "scene.recall") {
+    const int idx = m.get("index").as_int(-1);
+    Json snap;
+    {
+      std::lock_guard<std::mutex> lk(mutex_);
+      if (idx < 0 || size_t(idx) >= scenes_.size() || scenes_[size_t(idx)].snap.is_null()) {
+        return error_msg("la escena " + std::to_string(idx + 1) + " está vacía");
+      }
+      snap = scenes_[size_t(idx)].snap;
+      current_scene_ = idx;
+    }
+    ok = apply(snap, err);
+    changed = true;  // aunque falle un plugin, el resto se aplicó
+  } else {
+    return error_msg("comando desconocido: " + cmd);
+  }
+
+  if (!ok && !changed) return error_msg(err);
+  changed = true;
+  std::string e;
+  save_file(e);
+  return ok ? "" : error_msg(err);
+}
+
+}  // namespace dspaes::control

@@ -1,0 +1,381 @@
+// JSON, handshake WebSocket, mixer (grafo, bypass, mute, grupos de delay) y protocolo.
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <thread>
+
+#include "check.hpp"
+#include "control/mixer_api.hpp"
+#include "control/ws_server.hpp"
+#include "mixer/mixer.hpp"
+#include "util/json.hpp"
+
+using namespace dspaes;
+using util::Json;
+
+namespace {
+
+// Procesador de prueba: multiplica por un factor y declara una latencia.
+class FakeProc : public host::Processor {
+ public:
+  FakeProc(float k, uint32_t lat) : k_(k), lat_(lat) {}
+  std::string name() const override { return "fake"; }
+  bool prepare(double, uint32_t, int, std::string&) override { return true; }
+  void process(float* const* io, int ch, uint32_t n) override {
+    for (int c = 0; c < ch; ++c)
+      for (uint32_t i = 0; i < n; ++i) io[c][i] *= k_;
+  }
+  uint32_t latency_samples() const override { return lat_; }
+  std::vector<host::ParamInfo> params() const override {
+    host::ParamInfo p;
+    p.id = 7;
+    p.name = "Factor";
+    p.min = 0;
+    p.max = 4;
+    return {p};
+  }
+  bool set_param(uint32_t id, float v) override {
+    if (id != 7) return false;
+    k_ = v;
+    return true;
+  }
+  float get_param(uint32_t id) const override { return id == 7 ? k_ : 0; }
+
+ private:
+  float k_;
+  uint32_t lat_;
+};
+
+void setup(mixer::Mixer& m) {
+  m.set_catalog({{"x:double", "Double", "Test", {}},
+                 {"x:lat10", "Lat 10", "Test", {}},
+                 {"x:lat30", "Lat 30", "Test", {}},
+                 {"x:broken", "Roto", "Test", {}}});
+  m.set_factory([](const mixer::CatalogEntry& e, int, std::string& err)
+                    -> std::unique_ptr<host::Processor> {
+    if (e.id == "x:double") return std::make_unique<FakeProc>(2.0f, 0);
+    if (e.id == "x:lat10") return std::make_unique<FakeProc>(1.0f, 10);
+    if (e.id == "x:lat30") return std::make_unique<FakeProc>(1.0f, 30);
+    err = "no se pudo cargar";
+    return nullptr;
+  });
+}
+
+// Corre un bloque con un impulso en el canal de entrada `ch` y devuelve la salida del strip.
+std::vector<float> run_block(mixer::Mixer& m, int in_ch, int strips, int impulse_ch, float amp,
+                             int out_strip, uint32_t frames = 48) {
+  std::vector<std::vector<float>> in(size_t(in_ch), std::vector<float>(frames, 0.0f));
+  std::vector<std::vector<float>> out(size_t(strips), std::vector<float>(frames, 0.0f));
+  if (impulse_ch >= 0) in[size_t(impulse_ch)][0] = amp;
+  std::vector<const float*> ip;
+  std::vector<float*> op;
+  for (auto& v : in) ip.push_back(v.data());
+  for (auto& v : out) op.push_back(v.data());
+  m.process(ip.data(), in_ch, op.data(), strips, frames);
+  return out[size_t(out_strip)];
+}
+
+int first_nonzero(const std::vector<float>& v) {
+  for (size_t i = 0; i < v.size(); ++i)
+    if (std::fabs(v[i]) > 1e-6f) return int(i);
+  return -1;
+}
+
+void test_json() {
+  Json j;
+  std::string err;
+  CHECK(Json::parse(R"({"a":[1,2.5,"x\né"],"b":{"c":true,"d":null}})", j, err));
+  CHECK(j.get("a").size() == 3);
+  CHECK(j.get("a")[1].as_number() == 2.5);
+  CHECK(j.get("a")[2].as_string() == "x\n\xc3\xa9");
+  CHECK(j.get("b").get("c").as_bool());
+  CHECK(j.get("b").get("d").is_null());
+  Json back;
+  CHECK(Json::parse(j.dump(), back, err));
+  CHECK(back.dump() == j.dump());
+  Json copy = j;
+  copy["b"]["c"] = false;
+  CHECK(j.get("b").get("c").as_bool());  // copia profunda
+  CHECK(!Json::parse("{\"a\":}", j, err));
+  CHECK(!Json::parse("[1,2", j, err));
+}
+
+void test_ws_key() {
+  // Ejemplo del RFC 6455, sección 1.3.
+  CHECK(control::websocket_accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+}
+
+void test_display_names() {
+  CHECK(mixer::display_name("Waves: CLA-76 Mono") == "CLA-76");
+  CHECK(mixer::display_name("Waves: F6 Floating-Band Dynamic EQ Stereo") ==
+        "F6 Floating-Band Dynamic EQ");
+  CHECK(mixer::display_name("Waves: SSLChannel (m)") == "SSLChannel");
+  CHECK(mixer::display_name("Apple: AUHipass") == "AUHipass");
+  const auto cat = mixer::build_catalog(
+      {"Waves: CLA-76 Mono", "Waves: CLA-76 Stereo", "Waves: L2 Stereo", "Apple: AUDelay"});
+  CHECK(cat.size() == 3);
+  for (const auto& e : cat) {
+    if (e.name == "CLA-76") {
+      CHECK(e.variants.size() == 2);
+      CHECK(mixer::pick_variant(e, 1) == "Waves: CLA-76 Mono");
+      CHECK(mixer::pick_variant(e, 2) == "Waves: CLA-76 Stereo");
+    }
+  }
+}
+
+void test_mixer() {
+  mixer::Mixer m(4, 4, 48000, 48);
+  setup(m);
+  std::string err;
+
+  // Sin plugins: la entrada pasa directo; la entrada elegida manda.
+  auto out = run_block(m, 4, 4, 2, 0.5f, 2);
+  CHECK(std::fabs(out[0] - 0.5f) < 1e-6f);
+  CHECK(m.set_input(0, 2, err));
+  out = run_block(m, 4, 4, 2, 0.5f, 0);
+  CHECK(std::fabs(out[0] - 0.5f) < 1e-6f);
+  CHECK(!m.set_input(0, 9, err));
+
+  // Plugin que duplica.
+  CHECK(m.insert(1, 3, "x:double", err));
+  out = run_block(m, 4, 4, 1, 0.25f, 1);
+  CHECK(std::fabs(out[0] - 0.5f) < 1e-6f);
+  CHECK(m.set_slot_bypass(1, 3, true, err));
+  out = run_block(m, 4, 4, 1, 0.25f, 1);
+  CHECK(std::fabs(out[0] - 0.25f) < 1e-6f);
+  CHECK(m.set_slot_bypass(1, 3, false, err));
+  CHECK(m.set_strip_bypass(1, true, err));
+  out = run_block(m, 4, 4, 1, 0.25f, 1);
+  CHECK(std::fabs(out[0] - 0.25f) < 1e-6f);
+  CHECK(m.set_strip_bypass(1, false, err));
+
+  // Un plugin que no carga deja el slot vacío y devuelve el error.
+  CHECK(!m.insert(1, 4, "x:broken", err));
+  CHECK(!err.empty());
+  CHECK(!m.info()[1].slots[4].used);
+  CHECK(!m.insert(1, 4, "x:noexiste", err));
+
+  // Mover y sacar.
+  CHECK(m.move(1, 3, 0, err));
+  CHECK(m.info()[1].slots[0].used && !m.info()[1].slots[3].used);
+  CHECK(m.remove(1, 0, err));
+  out = run_block(m, 4, 4, 1, 0.25f, 1);
+  CHECK(std::fabs(out[0] - 0.25f) < 1e-6f);
+
+  // Mute con rampa: al bloque siguiente queda en silencio.
+  CHECK(m.set_mute(3, true, err));
+  run_block(m, 4, 4, 3, 1.0f, 3);
+  std::vector<std::vector<float>> in(4, std::vector<float>(48, 0.5f)), o(4, std::vector<float>(48));
+  std::vector<const float*> ip;
+  std::vector<float*> op;
+  for (auto& v : in) ip.push_back(v.data());
+  for (auto& v : o) op.push_back(v.data());
+  m.process(ip.data(), 4, op.data(), 4, 48);
+  m.process(ip.data(), 4, op.data(), 4, 48);
+  m.process(ip.data(), 4, op.data(), 4, 48);
+  CHECK(std::fabs(o[3][47]) < 1e-6f);
+  CHECK(std::fabs(o[2][47] - 0.5f) < 1e-6f);
+  CHECK(m.set_mute(3, false, err));
+
+  // Latencia y grupos de delay.
+  mixer::Mixer g(3, 3, 48000, 64);
+  setup(g);
+  CHECK(g.insert(0, 0, "x:lat10", err));
+  CHECK(g.insert(1, 0, "x:lat30", err));
+  auto info = g.info();
+  CHECK(info[0].latency == 10 && info[1].latency == 30 && info[0].comp == 0);
+  CHECK(first_nonzero(run_block(g, 3, 3, 0, 1, 0, 64)) == 0);  // FakeProc no retrasa de verdad
+  CHECK(g.set_group(0, 1, err) && g.set_group(1, 1, err) && g.set_group(2, 1, err));
+  info = g.info();
+  CHECK(info[0].comp == 20);
+  CHECK(info[1].comp == 0);
+  CHECK(info[2].comp == 30);
+  CHECK(first_nonzero(run_block(g, 3, 3, 2, 1, 2, 64)) == 30);
+  CHECK(first_nonzero(run_block(g, 3, 3, 0, 1, 0, 64)) == 20);
+  CHECK(!g.set_group(0, 4, err));
+  // Bypass de un plugin con latencia mantiene la latencia (no se desalinea el grupo).
+  CHECK(g.set_slot_bypass(1, 0, true, err));
+  CHECK(first_nonzero(run_block(g, 3, 3, 1, 1, 1, 64)) == 30);
+  CHECK(g.set_slot_bypass(1, 0, false, err));
+  CHECK(g.set_group(2, 0, err));
+  CHECK(g.info()[2].comp == 0);
+
+  // Carga de DSP: los meters devuelven valores por slot.
+  const auto meters = g.read_meters();
+  CHECK(meters.in_peak.size() == 3 && meters.load.size() == 3);
+}
+
+void test_api() {
+  mixer::Mixer m(4, 4, 48000, 48);
+  setup(m);
+  control::MixerApi api(m);
+  const std::string path = "test_state.json";
+  std::remove(path.c_str());
+  api.set_state_file(path);
+  std::string err;
+  CHECK(api.load_file(err));  // no existe: está bien
+
+  bool changed = false;
+  auto r = api.handle(R"({"cmd":"strip.set","strip":0,"name":"Voz","mute":true,"group":2})", changed);
+  CHECK(r.empty() && changed);
+  r = api.handle(R"({"cmd":"slot.insert","strip":0,"slot":2,"plugin":"x:double"})", changed);
+  CHECK(r.empty() && changed);
+  r = api.handle(R"({"cmd":"slot.param","strip":0,"slot":2,"id":7,"value":3})", changed);
+  CHECK(r.empty());
+  r = api.handle(R"({"cmd":"slot.insert","strip":0,"slot":3,"plugin":"x:broken"})", changed);
+  CHECK(r.find("error") != std::string::npos);
+  r = api.handle(R"({"cmd":"nada"})", changed);
+  CHECK(r.find("desconocido") != std::string::npos);
+  r = api.handle("no es json", changed);
+  CHECK(r.find("JSON") != std::string::npos);
+
+  Json st;
+  CHECK(Json::parse(api.state_message(), st, err));
+  CHECK(st.get("strips")[0].get("name").as_string() == "Voz");
+  CHECK(st.get("strips")[0].get("slots")[2].get("name").as_string() == "Double");
+  CHECK(st.get("strips")[0].get("slots")[3].is_null());
+  CHECK(st.get("inputs").size() == 4);
+
+  r = api.handle(R"({"cmd":"slot.params","strip":0,"slot":2})", changed);
+  Json pr;
+  CHECK(Json::parse(r, pr, err));
+  CHECK(pr.get("params")[0].get("value").as_number() == 3);
+
+  // Escenas.
+  CHECK(api.handle(R"({"cmd":"scene.save","index":0,"name":"Banda"})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"slot.remove","strip":0,"slot":2})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"strip.set","strip":0,"name":"Otro"})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"scene.recall","index":0})", changed).empty());
+  auto info = m.info();
+  CHECK(info[0].name == "Voz" && info[0].slots[2].used && info[0].group == 2 && info[0].mute);
+  CHECK(api.handle(R"({"cmd":"scene.recall","index":5})", changed).find("vacía") != std::string::npos);
+
+  // El archivo de estado se recarga igual en un mixer nuevo.
+  mixer::Mixer m2(4, 4, 48000, 48);
+  setup(m2);
+  control::MixerApi api2(m2);
+  api2.set_state_file(path);
+  CHECK(api2.load_file(err));
+  info = m2.info();
+  CHECK(info[0].name == "Voz" && info[0].slots[2].used && info[0].slots[2].id == "x:double");
+  std::vector<host::ParamInfo> ps;
+  std::vector<float> vals;
+  CHECK(m2.params(0, 2, ps, vals, err) && vals[0] == 3.0f);
+  Json st2;
+  CHECK(Json::parse(api2.state_message(), st2, err));
+  CHECK(st2.get("scenes")[0].get("name").as_string() == "Banda");
+  std::remove(path.c_str());
+}
+
+// Cliente WebSocket mínimo para probar el servidor de punta a punta.
+void test_server() {
+  control::WsServer srv;
+  srv.add_file("/index.html", {"text/html", "<h1>hola</h1>"});
+  std::string got;
+  std::mutex mu;
+  control::WsServer::Callbacks cb;
+  cb.on_open = [&](control::WsServer::ClientId id) { srv.send(id, "{\"type\":\"hola\"}"); };
+  cb.on_message = [&](control::WsServer::ClientId id, const std::string& t) {
+    std::lock_guard<std::mutex> lk(mu);
+    got = t;
+    srv.send(id, "eco:" + t);
+  };
+  std::string err;
+  CHECK(srv.start("127.0.0.1", 0, cb, 50, err));
+  const uint16_t port = srv.port();
+
+  auto connect_to = [&]() {
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+    connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    timeval tv{2, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    return fd;
+  };
+  auto read_all = [](int fd, size_t want) {
+    std::string s;
+    char buf[4096];
+    while (s.size() < want) {
+      const ssize_t n = recv(fd, buf, sizeof buf, 0);
+      if (n <= 0) break;
+      s.append(buf, size_t(n));
+    }
+    return s;
+  };
+
+  // HTTP.
+  int fd = connect_to();
+  const std::string get = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+  send(fd, get.data(), get.size(), 0);
+  std::string resp = read_all(fd, 1 << 20);
+  CHECK(resp.find("200 OK") != std::string::npos && resp.find("<h1>hola</h1>") != std::string::npos);
+  close(fd);
+
+  // WebSocket.
+  fd = connect_to();
+  const std::string hs =
+      "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+  send(fd, hs.data(), hs.size(), 0);
+  resp = read_all(fd, 1);
+  while (resp.find("\r\n\r\n") == std::string::npos) {
+    const auto more = read_all(fd, 1);
+    if (more.empty()) break;
+    resp += more;
+  }
+  CHECK(resp.find("101 Switching") != std::string::npos);
+  CHECK(resp.find("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") != std::string::npos);
+  std::string rest = resp.substr(resp.find("\r\n\r\n") + 4);
+  const std::string hola = "{\"type\":\"hola\"}";
+  while (rest.size() < 2 + hola.size()) rest += read_all(fd, 1);
+  CHECK(uint8_t(rest[0]) == 0x81 && size_t(uint8_t(rest[1])) == hola.size());
+  CHECK(rest.substr(2, hola.size()) == hola);
+  rest.erase(0, 2 + hola.size());
+
+  // Mensaje enmascarado del cliente.
+  const std::string msg = "{\"cmd\":\"x\"}";
+  std::string f;
+  f += char(0x81);
+  f += char(0x80 | msg.size());
+  const uint8_t mask[4] = {1, 2, 3, 4};
+  for (uint8_t b : mask) f += char(b);
+  for (size_t i = 0; i < msg.size(); ++i) f += char(msg[i] ^ mask[i % 4]);
+  send(fd, f.data(), f.size(), 0);
+  const std::string echo = "eco:" + msg;
+  while (rest.size() < 2 + echo.size()) {
+    const auto more = read_all(fd, 1);
+    if (more.empty()) break;
+    rest += more;
+  }
+  CHECK(rest.size() >= 2 + echo.size() && rest.substr(2, echo.size()) == echo);
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    CHECK(got == msg);
+  }
+  CHECK(srv.client_count() == 1);
+  close(fd);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  CHECK(srv.client_count() == 0);
+  srv.stop();
+}
+
+}  // namespace
+
+int main() {
+  test_json();
+  test_ws_key();
+  test_display_names();
+  test_mixer();
+  test_api();
+  test_server();
+  TEST_MAIN_END();
+}

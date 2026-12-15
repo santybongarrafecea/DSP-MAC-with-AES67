@@ -21,6 +21,11 @@ add_library(aes67_ptp
   src/engine/discovery.cpp
   src/host/builtin.cpp
   src/host/rack.cpp
+  src/util/json.cpp
+  src/control/ws_server.cpp
+  src/control/mixer_api.cpp
+  src/mixer/catalog.cpp
+  src/mixer/mixer.cpp
 )
 if(APPLE)
   target_sources(aes67_ptp PRIVATE src/host/au_processor.cpp)
@@ -35,7 +40,17 @@ add_executable(ptpmon tools/ptpmon.cpp)
 target_link_libraries(ptpmon PRIVATE aes67_ptp)
 add_executable(aes67-sapls tools/aes67_sapls.cpp)
 target_link_libraries(aes67-sapls PRIVATE aes67_ptp)
-add_executable(aes67-dsp tools/aes67_dsp.cpp)
+# UI web dentro del ejecutable.
+set(WEB_FILES ${CMAKE_SOURCE_DIR}/web/index.html)
+set(WEB_CPP ${CMAKE_BINARY_DIR}/web_assets.cpp)
+add_custom_command(
+  OUTPUT ${WEB_CPP}
+  COMMAND ${CMAKE_COMMAND} -DOUT=${WEB_CPP} "-DFILES=${WEB_FILES}" -DBASE=${CMAKE_SOURCE_DIR}/web
+          -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+  DEPENDS ${WEB_FILES} ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+  COMMENT "Incluyendo la UI web")
+
+add_executable(aes67-dsp tools/aes67_dsp.cpp tools/demo_plugins.cpp ${WEB_CPP})
 target_link_libraries(aes67-dsp PRIVATE aes67_ptp)
 if(APPLE)
   add_executable(au-list tools/au_list.cpp)
@@ -43,7 +58,7 @@ if(APPLE)
 endif()
 
 enable_testing()
-foreach(t test_messages test_servo test_slave test_aes67 test_rack)
+foreach(t test_messages test_servo test_slave test_aes67 test_rack test_control)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE aes67_ptp)
   add_test(NAME ${t} COMMAND ${t})

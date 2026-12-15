@@ -1,0 +1,71 @@
+// Protocolo de control del mixer (JSON sobre WebSocket) y archivo de estado.
+//
+// Cliente -> servidor: {"cmd": "...", ...}. Respuesta de error: {"type":"error","message":...}.
+//   strip.set     {strip, name?, mute?, bypass?, input?, group?}
+//   slot.insert   {strip, slot, plugin}      (plugin = id del catálogo)
+//   slot.remove   {strip, slot}
+//   slot.move     {strip, from, to}
+//   slot.bypass   {strip, slot, value}
+//   slot.params   {strip, slot}               -> {"type":"params", ...}
+//   slot.param    {strip, slot, id, value}
+//   catalog                                    -> {"type":"catalog", plugins:[...]}
+//   scene.save    {index, name?}
+//   scene.recall  {index}
+// Servidor -> clientes:
+//   {"type":"state", ...}   estado completo, al conectar y después de cada cambio
+//   {"type":"meters", ...}  ~20 veces por segundo
+//   {"type":"status", ...}  reloj PTP y flujos, una vez por segundo
+// Los índices (strip, slot, input) empiezan en 0.
+#pragma once
+
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "mixer/mixer.hpp"
+#include "util/json.hpp"
+
+namespace dspaes::control {
+
+class MixerApi {
+ public:
+  explicit MixerApi(mixer::Mixer& m) : mixer_(m) {}
+
+  // Nombres de las entradas para el selector ("CL5 1-8 · 3").
+  void set_input_labels(std::vector<std::string> labels) { input_labels_ = std::move(labels); }
+  void set_info(util::Json info) { info_ = std::move(info); }  // block, tasa, etc.
+  // Archivo de estado: se carga al arrancar y se guarda después de cada cambio.
+  void set_state_file(std::string path) { state_file_ = std::move(path); }
+
+  // Ejecuta un comando. Devuelve la respuesta para el cliente que lo mandó (puede estar
+  // vacía) y pone changed = true si hay que difundir el estado nuevo.
+  std::string handle(const std::string& text, bool& changed);
+
+  std::string state_message() const;
+  std::string meters_message();
+  std::string catalog_message() const;
+
+  util::Json snapshot() const;  // configuración guardable (sin meters)
+  bool apply(const util::Json& snap, std::string& error);  // carga una configuración
+
+  bool load_file(std::string& error);
+  bool save_file(std::string& error) const;
+
+ private:
+  util::Json strips_json() const;
+
+  mixer::Mixer& mixer_;
+  std::vector<std::string> input_labels_;
+  util::Json info_;
+  std::string state_file_;
+  struct Scene {
+    std::string name;
+    util::Json snap;
+  };
+  std::vector<Scene> scenes_;
+  int current_scene_ = -1;
+  mutable std::mutex mutex_;  // comandos de a uno
+};
+
+}  // namespace dspaes::control

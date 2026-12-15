@@ -1,8 +1,9 @@
-// aes67-dsp: el host DSP sin plugins todavía. Recibe flujos AES67, los pasa (con ganancia)
-// a sus salidas y las envía como flujos AES67 propios. Sirve para medir el sistema completo.
+// aes67-dsp: el host DSP. Recibe flujos AES67, los procesa con el mixer de plugins y
+// envía las salidas como flujos AES67 propios. Se controla desde el navegador.
 //
-//   ./aes67-dsp --iface en0 --rx "CL5 1-8" --rx "CL5 9-16" [--link-offset-ms 2.5]
-//   ./aes67-dsp --iface en0 --tone 1000            (genera un tono en las 16 salidas)
+//   ./aes67-dsp --iface en0 --rx "CL5 1-8" --rx "CL5 9-16"     (UI en http://<ip>:8080)
+//   ./aes67-dsp --demo                                          (sin red ni consola)
+//   ./aes67-dsp --iface en0 --tone 1000                         (tono en las 16 entradas)
 
 #include <atomic>
 #include <chrono>
@@ -17,11 +18,17 @@
 #include <thread>
 #include <vector>
 
+#include "control/mixer_api.hpp"
+#include "control/web_assets.hpp"
+#include "control/ws_server.hpp"
+#include "demo_plugins.hpp"
 #include "engine/aes67_engine.hpp"
 #include "engine/discovery.hpp"
-#include "host/rack.hpp"
+#include "mixer/mixer.hpp"
+#include "net/local_clock.hpp"
 
 using namespace dspaes;
+using util::Json;
 
 namespace {
 volatile std::sig_atomic_t g_stop = 0;
@@ -31,20 +38,34 @@ void usage() {
   std::fprintf(stderr,
                "uso: aes67-dsp --iface <en0> [--rx <nombre>]... [--rx-sdp <archivo>]...\n"
                "               [--tx-name MacDSP] [--tx-flows 2] [--tx-group 239.69.10.101]\n"
-               "               [--link-offset-ms 2.5] [--gain-db 0] [--tone <Hz>]\n"
+               "               [--link-offset-ms 2.5] [--tone <Hz>]\n"
                "               [--discover-seconds 35] [--duration <s>] [--multicast-loop]\n"
-               "               [--rack rack.txt] [--no-latency-comp]\n");
+               "               [--http-port 8080] [--http-bind 0.0.0.0] [--state mixer.json]\n"
+               "               [--demo-plugins]\n"
+               "       aes67-dsp --demo [--http-port 8080] [--state mixer.json]\n");
 }
 
-double to_db(float x) { return x > 0 ? 20.0 * std::log10(double(x)) : -120.0; }
+// Entradas de prueba para el modo demo: cada canal con un nivel y un ritmo distinto.
+void demo_inputs(std::vector<std::vector<float>>& in, uint64_t t0, uint32_t frames) {
+  for (size_t c = 0; c < in.size(); ++c) {
+    const double f = 110.0 * double(c + 1);
+    const double base = std::pow(10.0, (-30.0 + 2.0 * double(c % 10)) / 20.0);
+    for (uint32_t i = 0; i < frames; ++i) {
+      const double t = double(t0 + i) / 48000.0;
+      const double env = 0.55 + 0.45 * std::sin(2 * M_PI * (0.3 + 0.07 * double(c)) * t);
+      in[c][i] = float(base * env * std::sin(2 * M_PI * f * t));
+    }
+  }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
   engine::EngineConfig cfg;
   std::vector<std::string> rx_names, rx_sdp_files;
-  std::string rack_path;
-  bool latency_comp = true;
-  double link_ms = 2.5, gain_db = 0, tone_hz = 0, discover_s = 35, duration_s = 0;
+  std::string state_file, http_bind = "0.0.0.0";
+  int http_port = 8080;
+  bool demo = false, demo_plugins = false;
+  double link_ms = 2.5, tone_hz = 0, discover_s = 35, duration_s = 0;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto val = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -55,24 +76,27 @@ int main(int argc, char** argv) {
     else if (a == "--tx-flows") cfg.tx_flows = std::atoi(val().c_str());
     else if (a == "--tx-group") cfg.tx_group_base = val();
     else if (a == "--link-offset-ms") link_ms = std::atof(val().c_str());
-    else if (a == "--gain-db") gain_db = std::atof(val().c_str());
     else if (a == "--tone") tone_hz = std::atof(val().c_str());
     else if (a == "--discover-seconds") discover_s = std::atof(val().c_str());
     else if (a == "--duration") duration_s = std::atof(val().c_str());
     else if (a == "--multicast-loop") cfg.multicast_loop = true;
-    else if (a == "--rack") rack_path = val();
-    else if (a == "--no-latency-comp") latency_comp = false;
+    else if (a == "--http-port") http_port = std::atoi(val().c_str());
+    else if (a == "--http-bind") http_bind = val();
+    else if (a == "--state") state_file = val();
+    else if (a == "--demo") demo = demo_plugins = true;
+    else if (a == "--demo-plugins") demo_plugins = true;
     else {
       usage();
       return 2;
     }
   }
-  if (cfg.iface.empty()) {
+  if (cfg.iface.empty() && !demo) {
     usage();
     return 2;
   }
   cfg.link_offset_frames = uint32_t(std::lround(link_ms * 48.0));
 
+  // ---- Flujos de entrada ----
   for (const auto& path : rx_sdp_files) {
     std::ifstream f(path);
     std::stringstream ss;
@@ -84,7 +108,7 @@ int main(int argc, char** argv) {
     }
     cfg.rx.push_back(*d);
   }
-  if (!rx_names.empty()) {
+  if (!rx_names.empty() && !demo) {
     const auto iface = net::lookup_interface(cfg.iface);
     if (!iface) {
       std::fprintf(stderr, "No encuentro una IPv4 en %s\n", cfg.iface.c_str());
@@ -122,116 +146,206 @@ int main(int argc, char** argv) {
     }
   }
 
-  // Rack de plugins (se arma antes de arrancar el audio: cargar plugins puede tardar).
-  auto rack = std::make_shared<host::Rack>();
-  if (!rack_path.empty()) {
-    std::ifstream f(rack_path);
-    if (!f) {
-      std::fprintf(stderr, "No pude abrir %s\n", rack_path.c_str());
-      return 1;
+  // ---- Mixer ----
+  const int strips = cfg.tx_flows * cfg.tx_channels_per_flow;
+  std::vector<std::string> input_labels;
+  if (demo || tone_hz > 0) {
+    for (int c = 0; c < strips; ++c) {
+      input_labels.push_back((demo ? "Demo " : "Tono ") + std::to_string(c + 1));
     }
-    std::stringstream ss;
-    ss << f.rdbuf();
-    std::vector<host::StripSpec> specs;
-    std::string err;
-    if (!host::parse_rack(ss.str(), specs, err) ||
-        !rack->build(specs, cfg.tx_flows * cfg.tx_channels_per_flow, 48000.0, 48, latency_comp,
-                     err)) {
-      std::fprintf(stderr, "Rack: %s\n", err.c_str());
-      return 1;
-    }
-    for (const auto& s : rack->strips()) {
-      std::printf("Canales %d-%d:", s.first + 1, s.first + s.count);
-      for (const auto& p : s.chain) std::printf(" [%s]", p->name().c_str());
-      std::printf("  latencia %.2f ms\n", s.latency / 48.0);
-    }
-    if (rack->total_latency() > 0) {
-      std::printf("Los plugins suman %.2f ms%s\n", rack->total_latency() / 48.0,
-                  latency_comp ? " (todos los canales alineados a esa latencia)" : "");
+  } else {
+    for (const auto& r : cfg.rx) {
+      for (int c = 0; c < r.channels; ++c) input_labels.push_back(r.name + " · " + std::to_string(c + 1));
     }
   }
+  const int inputs = int(input_labels.size());
+  mixer::Mixer mix(strips, inputs, 48000.0, 64);
+  auto catalog = mixer::system_catalog();
+  if (demo_plugins) {
+    auto d = demo::demo_catalog();
+    catalog.insert(catalog.end(), d.begin(), d.end());
+    mix.set_factory([](const mixer::CatalogEntry& e, int ch, std::string& err) {
+      if (auto p = demo::create_demo(e.id)) return p;
+      return mixer::default_factory(e, ch, err);
+    });
+  }
+  std::printf("Plugins disponibles: %zu\n", catalog.size());
+  mix.set_catalog(std::move(catalog));
 
-  // Medidores de pico por canal de entrada.
-  const size_t max_in = 64;
-  auto peaks = std::make_shared<std::vector<std::atomic<float>>>(max_in);
-  const float gain = float(std::pow(10.0, gain_db / 20.0));
+  control::MixerApi api(mix);
+  api.set_input_labels(input_labels);
+  Json info = Json::object();
+  info["block"] = 48;
+  info["demo"] = demo;
+  api.set_info(info);
+  api.set_state_file(state_file);
+  {
+    std::string err;
+    if (!api.load_file(err)) std::fprintf(stderr, "Estado: %s (sigo con lo que se pudo cargar)\n", err.c_str());
+  }
+
+  // ---- Audio ----
   const double tone_inc = 2.0 * M_PI * tone_hz / 48000.0;
+  std::vector<std::vector<float>> tone_buf(size_t(strips), std::vector<float>(64, 0.0f));
+  std::vector<const float*> tone_ptr;
+  for (auto& v : tone_buf) tone_ptr.push_back(v.data());
 
-  engine::ProcessFn process = [peaks, gain, tone_hz, tone_inc, rack](
-                                  const float* const* in, int in_ch, float* const* out, int out_ch,
+  engine::ProcessFn process = [&](const float* const* in, int in_ch, float* const* out, int out_ch,
                                   uint32_t frames, uint64_t sample_time) {
-    for (int c = 0; c < in_ch && size_t(c) < peaks->size(); ++c) {
-      float pk = (*peaks)[size_t(c)].load(std::memory_order_relaxed);
-      for (uint32_t i = 0; i < frames; ++i) pk = std::max(pk, std::fabs(in[c][i]));
-      (*peaks)[size_t(c)].store(pk, std::memory_order_relaxed);
-    }
     if (tone_hz > 0) {
       // Fase calculada desde el tiempo PTP: todas las salidas y equipos quedan en fase.
       for (uint32_t i = 0; i < frames; ++i) {
         const double ph = std::fmod(double(sample_time + i) * tone_inc, 2.0 * M_PI);
         const float v = 0.25f * float(std::sin(ph));  // -12 dBFS
-        for (int c = 0; c < out_ch; ++c) out[c][i] = v;
+        for (auto& b : tone_buf) b[i] = v;
       }
+      mix.process(tone_ptr.data(), int(tone_ptr.size()), out, out_ch, frames);
     } else {
-      const int n = std::min(in_ch, out_ch);
-      for (int c = 0; c < n; ++c) {
-        for (uint32_t i = 0; i < frames; ++i) out[c][i] = in[c][i] * gain;
-      }
+      mix.process(in, in_ch, out, out_ch, frames);
     }
-    rack->process(out, out_ch, frames);
   };
 
   engine::Aes67Engine eng;
-  std::string err;
-  if (!eng.start(cfg, process, err)) {
-    std::fprintf(stderr, "No pude arrancar el motor: %s\n", err.c_str());
-    return 1;
+  std::thread demo_thread;
+  std::atomic<bool> demo_run{true};
+  if (demo) {
+    // Sin red: un hilo llama al mixer cada 1 ms, como lo haría el motor AES67.
+    demo_thread = std::thread([&] {
+      net::make_current_thread_realtime(1000000);
+      std::vector<std::vector<float>> in(size_t(inputs), std::vector<float>(48)),
+          out(size_t(strips), std::vector<float>(48));
+      std::vector<const float*> ip;
+      std::vector<float*> op;
+      for (auto& v : in) ip.push_back(v.data());
+      for (auto& v : out) op.push_back(v.data());
+      uint64_t t = 0;
+      auto next = std::chrono::steady_clock::now();
+      while (demo_run) {
+        demo_inputs(in, t, 48);
+        mix.process(ip.data(), inputs, op.data(), strips, 48);
+        t += 48;
+        next += std::chrono::milliseconds(1);
+        std::this_thread::sleep_until(next);
+        if (std::chrono::steady_clock::now() - next > std::chrono::milliseconds(50)) {
+          next = std::chrono::steady_clock::now();
+        }
+      }
+    });
+    std::printf("Modo demo: sin red, con entradas de prueba y plugins simulados.\n");
+  } else {
+    std::string err;
+    if (!eng.start(cfg, process, err)) {
+      std::fprintf(stderr, "No pude arrancar el motor: %s\n", err.c_str());
+      return 1;
+    }
+    std::printf("Salidas AES67 (aparecen en Dante Controller cuando hay reloj PTP):\n");
+    for (const auto& d : eng.tx_streams()) {
+      std::printf("  \"%s\" en %s:%u, %d canales\n", d.name.c_str(), d.group_ip.c_str(), d.port,
+                  d.channels);
+    }
+    std::printf("Latencia del sistema estimada: %.2f ms (buffer %.2f ms + bloque 1 ms + Dante 2 ms)\n",
+                link_ms + 1.0 + 2.0, link_ms);
   }
+
+  // ---- Control web ----
+  control::WsServer server;
+  std::atomic<int> status_tick{0};
+  auto status_message = [&]() {
+    Json j = Json::object();
+    j["type"] = "status";
+    if (demo) {
+      j["ok"] = true;
+      j["label"] = "DEMO";
+      j["detail"] = "Modo demo: sin red ni consola";
+      return j.dump();
+    }
+    const auto s = eng.stats();
+    const bool locked = s.ptp.state == ptp::Slave::State::Locked;
+    j["ok"] = locked;
+    j["ptp"] = locked ? "LOCK" : (s.ptp.state == ptp::Slave::State::Uncalibrated ? "CALIBRANDO" : "BUSCANDO");
+    j["label"] = std::string("PTP ") + j.get("ptp").as_string();
+    char detail[160];
+    std::snprintf(detail, sizeof detail, "jitter %.1f us, audio tarde %llu veces",
+                  s.ptp.sigma_ns / 1e3, (unsigned long long)s.late_wakeups);
+    j["detail"] = detail;
+    Json rx = Json::array();
+    for (const auto& r : s.rx) {
+      Json o = Json::object();
+      o["name"] = r.name;
+      o["packets"] = r.packets;
+      o["missing"] = r.missing_frames;
+      o["margin_ms"] = r.margin_frames / 48.0;
+      rx.push_back(o);
+    }
+    j["rx"] = rx;
+    return j.dump();
+  };
+  if (http_port > 0) {
+    for (const auto& f : control::web_assets()) server.add_file(f.path, {f.content_type, f.body});
+    control::WsServer::Callbacks cb;
+    cb.on_open = [&](control::WsServer::ClientId id) {
+      server.send(id, api.state_message());
+      server.send(id, api.catalog_message());
+      server.send(id, status_message());
+    };
+    cb.on_message = [&](control::WsServer::ClientId id, const std::string& text) {
+      bool changed = false;
+      const std::string reply = api.handle(text, changed);
+      if (!reply.empty()) server.send(id, reply);
+      if (changed) server.broadcast(api.state_message());
+    };
+    cb.on_tick = [&]() {
+      if (server.client_count() == 0) {
+        api.meters_message();  // igual se leen para que la carga no se acumule
+        return;
+      }
+      server.broadcast(api.meters_message());
+      if (++status_tick % 20 == 0) server.broadcast(status_message());
+    };
+    std::string err;
+    if (!server.start(http_bind, uint16_t(http_port), cb, 50, err)) {
+      std::fprintf(stderr, "Control web: %s\n", err.c_str());
+      return 1;
+    }
+    std::printf("Control web: http://localhost:%u (desde otro equipo, con la IP de esta Mac)\n",
+                server.port());
+  }
+  std::fflush(stdout);
+
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
-
-  std::printf("Salidas AES67 (aparecen en Dante Controller cuando hay reloj PTP):\n");
-  for (const auto& d : eng.tx_streams()) {
-    std::printf("  \"%s\" en %s:%u, %d canales\n", d.name.c_str(), d.group_ip.c_str(), d.port,
-                d.channels);
-  }
-  std::printf("Latencia del sistema estimada: %.2f ms (buffer %.2f ms + bloque 1 ms + Dante 2 ms)\n",
-              link_ms + 1.0 + 2.0, link_ms);
-  if (rack->total_latency() > 0) {
-    std::printf("Con plugins: %.2f ms\n", link_ms + 3.0 + rack->total_latency() / 48.0);
-  }
-
   const auto start = std::chrono::steady_clock::now();
   while (!g_stop) {
     std::this_thread::sleep_for(std::chrono::seconds(1));
-    const auto s = eng.stats();
     const double t =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    const char* state = s.ptp.state == ptp::Slave::State::Locked
-                            ? "ENGANCHADO"
-                            : (s.ptp.state == ptp::Slave::State::Uncalibrated ? "CALIBRANDO"
-                                                                               : "BUSCANDO");
-    std::printf("[%6.0fs] PTP %-10s jitter %5.1f us | audio: ticks %llu, tarde %llu (máx %.0f us)%s"
-                " | tx %llu paq\n",
-                t, state, s.ptp.sigma_ns / 1e3, (unsigned long long)s.ticks,
-                (unsigned long long)s.late_wakeups, s.max_wake_late_us,
-                s.realtime ? "" : " [sin tiempo real]", (unsigned long long)s.tx_packets);
-    size_t ch = 0;
-    for (size_t i = 0; i < s.rx.size(); ++i) {
-      const auto& r = s.rx[i];
-      const int nch = cfg.rx[i].channels;
-      std::printf("          rx \"%s\": %llu paq, faltan %llu muestras, tarde %llu, margen %.2f ms,"
-                  " pico ch1 %.1f dBFS\n",
-                  r.name.c_str(), (unsigned long long)r.packets,
-                  (unsigned long long)r.missing_frames, (unsigned long long)r.late_packets,
-                  r.margin_frames / 48.0,
-                  ch < max_in ? to_db((*peaks)[ch].exchange(0.0f)) : -120.0);
-      for (int c = 1; c < nch && ch + size_t(c) < max_in; ++c) (*peaks)[ch + size_t(c)].store(0.0f);
-      ch += size_t(nch);
+    if (!demo) {
+      const auto s = eng.stats();
+      const char* state = s.ptp.state == ptp::Slave::State::Locked
+                              ? "ENGANCHADO"
+                              : (s.ptp.state == ptp::Slave::State::Uncalibrated ? "CALIBRANDO"
+                                                                                 : "BUSCANDO");
+      std::printf("[%6.0fs] PTP %-10s jitter %5.1f us | audio: ticks %llu, tarde %llu (máx %.0f us)%s"
+                  " | tx %llu paq\n",
+                  t, state, s.ptp.sigma_ns / 1e3, (unsigned long long)s.ticks,
+                  (unsigned long long)s.late_wakeups, s.max_wake_late_us,
+                  s.realtime ? "" : " [sin tiempo real]", (unsigned long long)s.tx_packets);
+      for (const auto& r : s.rx) {
+        std::printf("          rx \"%s\": %llu paq, faltan %llu muestras, tarde %llu, margen %.2f ms\n",
+                    r.name.c_str(), (unsigned long long)r.packets,
+                    (unsigned long long)r.missing_frames, (unsigned long long)r.late_packets,
+                    r.margin_frames / 48.0);
+      }
+      std::fflush(stdout);
     }
-    std::fflush(stdout);
     if (duration_s > 0 && t >= duration_s) break;
   }
-  eng.stop();
+  server.stop();
+  if (demo) {
+    demo_run = false;
+    demo_thread.join();
+  } else {
+    eng.stop();
+  }
   return 0;
 }
