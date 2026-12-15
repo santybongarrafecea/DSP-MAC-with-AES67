@@ -545,11 +545,13 @@ bool send_editor_input(const Processor* p, const EditorInput& in) {
     NSEvent* ev = [NSEvent eventWithCGEvent:ce];
     CFRelease(ce);
     if (!ev) return false;
-    NSView* hit = [v hitTest:loc] ?: v;
+    NSView* hit = [v hitTest:loc];
+    if (!hit) hit = v;
     [hit scrollWheel:ev];
     return true;
   } else if (in.type == "keydown" || in.type == "keyup") {
-    NSString* chars = [NSString stringWithUTF8String:in.key.c_str()] ?: @"";
+    NSString* chars = [NSString stringWithUTF8String:in.key.c_str()];
+    if (!chars) chars = @"";
     NSEvent* ev = [NSEvent keyEventWithType:in.type == "keydown" ? NSEventTypeKeyDown : NSEventTypeKeyUp
                                    location:NSZeroPoint
                               modifierFlags:mods

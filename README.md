@@ -192,7 +192,23 @@ La UI habla JSON por WebSocket (`ws://<ip>:8080/ws`); está documentado en
 `src/control/mixer_api.hpp`, así una app de escritorio o de celular puede usar el mismo
 protocolo.
 
+### Interfaz original de los plugins
+
+Tocando un plugin se abre el panel de parámetros. Desde ahí:
+
+- **Abrir en la Mac**: abre la ventana propia del plugin (AU o VST3) en la pantalla de la Mac.
+  Lo que cambies ahí llega al audio y a la UI web.
+- **Ver la interfaz acá**: transmite esa ventana al navegador como video (JPEG por WebSocket)
+  y reenvía clics, arrastres, rueda y teclado. Shift+Esc cierra el visor. Solo se captura
+  mientras hay alguien mirando, así que no gasta CPU el resto del tiempo.
+
+La primera vez, macOS pide permiso de **Grabación de pantalla** para `aes67-dsp`
+(Configuración del Sistema > Privacidad y seguridad). Sin ese permiso se usa una captura
+alternativa que no muestra bien los plugins que dibujan con OpenGL o Metal.
+`--no-gui` desactiva todo esto (útil para correr por SSH).
+
 ## Próximas fases
 
 5. Pruebas de horas sin clicks y medición de latencia real con la CL5.
-6. Abrir la ventana propia del plugin en la Mac y canales estéreo.
+6. Placas USB (Core Audio) además de AES67, y dos versiones: DSP Server y DSP Local.
+7. Canales estéreo.
