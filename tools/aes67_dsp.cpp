@@ -348,7 +348,17 @@ int main(int argc, char** argv) {
     };
     std::string err;
     if (!server.start(http_bind, uint16_t(http_port), cb, 50, err)) {
-      std::fprintf(stderr, "Control web: %s\n", err.c_str());
+      std::fprintf(stderr,
+                   "Control web: %s\n"
+                   "  ¿Quedó otro aes67-dsp abierto? Cerralo, o usá otro puerto con --http-port 8081.\n",
+                   err.c_str());
+      // Cerrar ordenado el audio antes de salir.
+      if (demo) {
+        demo_run = false;
+        demo_thread.join();
+      } else {
+        eng.stop();
+      }
       return 1;
     }
     std::printf("Control web: http://localhost:%u (desde otro equipo, con la IP de esta Mac)\n",
