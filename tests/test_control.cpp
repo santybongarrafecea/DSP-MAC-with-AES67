@@ -227,7 +227,7 @@ void test_api() {
   r = api.handle(R"({"cmd":"slot.insert","strip":0,"slot":2,"plugin":"x:double"})", changed);
   CHECK(r.empty() && changed);
   r = api.handle(R"({"cmd":"slot.param","strip":0,"slot":2,"id":7,"value":3})", changed);
-  CHECK(r.empty());
+  CHECK(r.find("\"type\":\"param\"") != std::string::npos);
   r = api.handle(R"({"cmd":"slot.insert","strip":0,"slot":3,"plugin":"x:broken"})", changed);
   CHECK(r.find("error") != std::string::npos);
   r = api.handle(R"({"cmd":"nada"})", changed);
@@ -246,6 +246,7 @@ void test_api() {
   Json pr;
   CHECK(Json::parse(r, pr, err));
   CHECK(pr.get("params")[0].get("value").as_number() == 3);
+  CHECK(pr.get("name").as_string() == "Double");
 
   // Escenas.
   CHECK(api.handle(R"({"cmd":"scene.save","index":0,"name":"Banda"})", changed).empty());

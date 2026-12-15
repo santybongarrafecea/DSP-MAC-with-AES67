@@ -51,6 +51,16 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .tbtn.muted { background: var(--meter-bg); color: var(--accent); }
 .slot { display: flex; align-items: center; gap: 6px; width: 100%; height: 100%; min-height: 34px; padding: 3px 5px; border: 1px solid var(--line); background: var(--btn); text-align: left; }
 .slot .nm { flex: 1 1 auto; font-size: 11px; line-height: 13px; overflow-wrap: anywhere; }
+.slotwrap { display: flex; align-items: stretch; gap: 0; height: 100%; }
+.slotwrap .slot { border-left: 0; }
+.pw { flex: 0 0 22px; display: flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--line); background: var(--btn); color: #2f7a1f; }
+.pw svg { width: 12px; height: 12px; }
+.pw.off { background: var(--btn-off); color: #666; }
+.params .row { display: grid; grid-template-columns: minmax(0, 1fr) 90px; gap: 2px 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid #b8b8b8; }
+.params .row label { font-size: 11px; overflow-wrap: anywhere; }
+.params .row .val { text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; }
+.params .row input[type=range] { grid-column: 1 / -1; width: 100%; height: 28px; accent-color: #555; }
+.dialog.params { width: min(520px, 96vw); }
 .slot .ld { flex: 0 0 14px; height: 14px; border: 1px solid var(--dark); background: var(--lv0); }
 .slot.off { background: var(--btn-off); color: #555; }
 .slot.off .ld { background: var(--btn-off); }
@@ -104,7 +114,7 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
   <span class="sw"><span class="sq" style="background:var(--lv4)"></span>Crítico</span>
   <span style="margin-left:8px">GRUPOS DE DELAY</span>
   <span id="groups" class="sw"></span>
-  <span class="hint">Tocá un plugin para bypassearlo; mantenelo apretado (o clic derecho) para quitarlo o moverlo.</span>
+  <span class="hint">Tocá un plugin para ver sus parámetros; el botón de la izquierda lo bypassea. Mantenelo apretado (o clic derecho) para moverlo o quitarlo.</span>
 </div>
 <div class="wrap"><div class="mixer" id="mixer"></div></div>
 <div class="conn" id="conn">Conectando con el servidor…</div>
@@ -146,6 +156,8 @@ function connect() {
     else if (m.type === 'meters') updateMeters(m);
     else if (m.type === 'catalog') { catalog = m.plugins; failedPlugins = m.failed || []; }
     else if (m.type === 'status') updateStatus(m);
+    else if (m.type === 'params') showParams(m);
+    else if (m.type === 'param') updateParam(m);
     else if (m.type === 'error') { toast(m.message); clearBusy(); }
   };
 }
@@ -211,18 +223,28 @@ function render() {
       const b = document.createElement('button');
       if (p) {
         const off = p.bypass || s.bypass;
+        const wrap = document.createElement('div'); wrap.className = 'slotwrap';
+        const pw = document.createElement('button');
+        pw.className = 'pw' + (p.bypass ? ' off' : '');
+        pw.setAttribute('aria-label', (p.bypass ? 'Activar ' : 'Bypassear ') + p.name);
+        pw.setAttribute('aria-pressed', String(!p.bypass));
+        pw.title = p.bypass ? 'En bypass: tocá para activarlo' : 'Activo: tocá para bypassearlo';
+        pw.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 1.2v4.3"/><path d="M3.3 3a4 4 0 1 0 5.4 0"/></svg>';
+        pw.onclick = () => send({ cmd: 'slot.bypass', strip: i, slot: j, value: !p.bypass });
         b.className = 'slot' + (off ? ' off' : '');
         b.innerHTML = '<span class="nm"></span><span class="ld"></span>';
         b.querySelector('.nm').textContent = p.name;
-        b.title = p.name + (p.latency ? ' · latencia ' + (p.latency / state.sample_rate * 1000).toFixed(2) + ' ms' : '');
-        b.setAttribute('aria-pressed', String(!p.bypass));
+        b.title = p.name + ' · tocá para ver sus parámetros' + (p.latency ? ' · latencia ' + (p.latency / state.sample_rate * 1000).toFixed(2) + ' ms' : '');
         e.loads[j] = { node: b.querySelector('.ld'), lat: p.latency, off };
         let timer = null, long = false;
         const openMenu = (x, y) => { long = true; slotMenu(i, j, x, y); };
         b.onpointerdown = (ev) => { long = false; timer = setTimeout(() => openMenu(ev.clientX, ev.clientY), 550); };
         b.onpointerup = b.onpointerleave = () => clearTimeout(timer);
         b.oncontextmenu = (ev) => { ev.preventDefault(); clearTimeout(timer); openMenu(ev.clientX, ev.clientY); };
-        b.onclick = () => { if (!long) send({ cmd: 'slot.bypass', strip: i, slot: j, value: !p.bypass }); };
+        b.onclick = () => { if (!long) openParams(i, j); };
+        wrap.appendChild(pw); wrap.appendChild(b);
+        c.appendChild(wrap); place(c, i, 'slot' + j);
+        continue;
       } else {
         b.className = 'slot empty'; b.textContent = '+';
         b.setAttribute('aria-label', 'Agregar plugin en el slot ' + (j + 1) + ' del canal ' + (i + 1));
@@ -338,7 +360,7 @@ function updateStatus(m) {
 }
 
 // ---- Menús ----
-function closeAll() { document.querySelectorAll('.overlay, .menu').forEach((n) => n.remove()); }
+function closeAll() { paramView = null; document.querySelectorAll('.overlay, .menu').forEach((n) => n.remove()); }
 function clearBusy() { document.querySelectorAll('.slot.busy').forEach((n) => { n.classList.remove('busy'); n.textContent = '+'; }); }
 
 function slotMenu(i, j, x, y) {
@@ -346,6 +368,7 @@ function slotMenu(i, j, x, y) {
   const p = state.strips[i].slots[j];
   const menu = document.createElement('div'); menu.className = 'menu';
   const item = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { closeAll(); fn(); }; menu.appendChild(b); };
+  item('Parámetros…', () => openParams(i, j));
   item(p.bypass ? 'Activar' : 'Bypass', () => send({ cmd: 'slot.bypass', strip: i, slot: j, value: !p.bypass }));
   if (j > 0) item('Subir', () => send({ cmd: 'slot.move', strip: i, from: j, to: j - 1 }));
   if (j < state.slots - 1) item('Bajar', () => send({ cmd: 'slot.move', strip: i, from: j, to: j + 1 }));
@@ -395,6 +418,66 @@ function pickPlugin(i, j, btn) {
   ov.onclick = (ev) => { if (ev.target === ov) closeAll(); };
   document.body.appendChild(ov);
   draw(); search.focus();
+}
+
+// ---- Parámetros de un plugin ----
+let paramView = null;  // {strip, slot, rows: Map(id -> {val, input})}
+function openParams(i, j) {
+  closeAll();
+  paramView = { strip: i, slot: j, rows: new Map() };
+  const ov = document.createElement('div'); ov.className = 'overlay';
+  ov.innerHTML = '<div class="dialog params" role="dialog" aria-label="Parámetros del plugin"><h2></h2>' +
+    '<input class="search" placeholder="Buscar parámetro" aria-label="Buscar parámetro"><div class="list">Cargando parámetros…</div>' +
+    '<div class="actions"><button class="hbtn">Cerrar</button></div></div>';
+  const p = state.strips[i].slots[j];
+  ov.querySelector('h2').textContent = (p ? p.name : '') + ' · ' + state.strips[i].name;
+  ov.querySelector('.actions button').onclick = closeAll;
+  ov.onclick = (ev) => { if (ev.target === ov) closeAll(); };
+  document.body.appendChild(ov);
+  send({ cmd: 'slot.params', strip: i, slot: j });
+}
+
+function fmtValue(p, v) {
+  if (p.text) return p.text;
+  const n = Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2);
+  return n + (p.unit ? ' ' + p.unit : '');
+}
+
+function showParams(m) {
+  if (!paramView || m.strip !== paramView.strip || m.slot !== paramView.slot) return;
+  const ov = document.querySelector('.dialog.params'); if (!ov) return;
+  const list = ov.querySelector('.list'), search = ov.querySelector('.search');
+  list.innerHTML = '';
+  if (!m.params.length) { list.textContent = 'Este plugin no publica parámetros.'; return; }
+  m.params.forEach((p) => {
+    const row = document.createElement('div'); row.className = 'row';
+    const id = 'p-' + p.id;
+    const lab = document.createElement('label'); lab.htmlFor = id; lab.textContent = p.name;
+    const val = document.createElement('span'); val.className = 'val'; val.textContent = fmtValue(p, p.value);
+    const inp = document.createElement('input'); inp.type = 'range'; inp.id = id;
+    inp.min = String(p.min); inp.max = String(p.max); inp.step = String((p.max - p.min) / 1000 || 0.001);
+    inp.value = String(p.value);
+    let last = 0, pending = null;
+    const push = () => { pending = null; last = performance.now(); send({ cmd: 'slot.param', strip: m.strip, slot: m.slot, id: p.id, value: Number(inp.value) }); };
+    inp.oninput = () => {  // como mucho ~30 cambios por segundo
+      if (performance.now() - last > 33) push(); else if (!pending) pending = setTimeout(push, 33);
+    };
+    inp.ondblclick = () => { inp.value = String(p.default); push(); };
+    row.appendChild(lab); row.appendChild(val); row.appendChild(inp);
+    row.dataset.name = p.name.toLowerCase();
+    list.appendChild(row);
+    paramView.rows.set(p.id, { val, p });
+  });
+  search.oninput = () => {
+    const q = search.value.toLowerCase();
+    list.querySelectorAll('.row').forEach((r) => { r.style.display = !q || r.dataset.name.includes(q) ? '' : 'none'; });
+  };
+}
+
+function updateParam(m) {
+  if (!paramView || m.strip !== paramView.strip || m.slot !== paramView.slot) return;
+  const r = paramView.rows.get(m.id); if (!r) return;
+  r.val.textContent = fmtValue({ text: m.text, unit: r.p.unit }, m.value);
 }
 
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeAll(); });

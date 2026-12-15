@@ -29,6 +29,8 @@ class Processor {
   virtual std::vector<ParamInfo> params() const { return {}; }
   virtual bool set_param(uint32_t /*id*/, float /*value*/) { return false; }
   virtual float get_param(uint32_t /*id*/) const { return 0; }
+  // Texto del valor tal como lo muestra el plugin ("-6.0 dB", "Off"). Vacío si no lo da.
+  virtual std::string param_text(uint32_t /*id*/, float /*value*/) const { return ""; }
 };
 
 // Crea un procesador a partir de su tipo y argumentos, como aparecen en el archivo de rack:

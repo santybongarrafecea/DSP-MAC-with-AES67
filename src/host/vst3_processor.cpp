@@ -314,6 +314,23 @@ class Vst3Impl : public Processor {
     return ctrl_ ? float(ctrl_->getParamNormalized(id)) : 0.0f;
   }
 
+  std::string param_text(uint32_t id, float value) const override {
+    if (!ctrl_) return "";
+    String128 s{};
+    if (ctrl_->getParamStringByValue(id, value, s) != kResultOk) return "";
+    std::string t = Steinberg::Vst::StringConvert::convert(s);
+    // La unidad va aparte en ParameterInfo; se agrega si el plugin no la incluyó.
+    ParameterInfo pi{};
+    for (int32 i = 0; i < ctrl_->getParameterCount(); ++i) {
+      if (ctrl_->getParameterInfo(i, pi) == kResultOk && pi.id == id) {
+        const std::string u = Steinberg::Vst::StringConvert::convert(pi.units);
+        if (!u.empty() && t.find(u) == std::string::npos) t += " " + u;
+        break;
+      }
+    }
+    return t;
+  }
+
  private:
   VST3::Hosting::Module::Ptr module_;
   std::string name_;

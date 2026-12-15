@@ -278,6 +278,14 @@ bool Mixer::set_param(int strip, int slot, uint32_t id, float value, std::string
   return true;
 }
 
+std::string Mixer::param_text(int strip, int slot, uint32_t id, float value) const {
+  std::string e;
+  if (!check(strip, slot, e) || slot < 0) return "";
+  std::lock_guard<std::mutex> lk(mutex_);
+  const auto& sm = model_[size_t(strip)].slots[size_t(slot)];
+  return sm.proc ? sm.proc->param_text(id, value) : "";
+}
+
 std::vector<StripInfo> Mixer::info() const {
   std::lock_guard<std::mutex> lk(mutex_);
   std::vector<StripInfo> out(model_.size());

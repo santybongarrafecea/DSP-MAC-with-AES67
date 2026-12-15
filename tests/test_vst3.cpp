@@ -44,6 +44,7 @@ int main() {
   p->process(io, 1, 48);
   CHECK(std::fabs(buf[10] - 0.2f) < 1e-5f);
   CHECK(std::fabs(p->get_param(ps[0].id) - 0.25f) < 1e-6f);
+  CHECK(!p->param_text(ps[0].id, 0.25f).empty());
 
   // Estéreo.
   auto p2 = host::Vst3Processor::create(test->path, test->cid, err);

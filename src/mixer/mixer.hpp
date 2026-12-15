@@ -81,6 +81,7 @@ class Mixer {
   bool params(int strip, int slot, std::vector<host::ParamInfo>& out, std::vector<float>& values,
               std::string& error) const;
   bool set_param(int strip, int slot, uint32_t id, float value, std::string& error);
+  std::string param_text(int strip, int slot, uint32_t id, float value) const;
 
   std::vector<StripInfo> info() const;
   // Lee y reinicia los picos; calcula la carga de DSP desde la lectura anterior.

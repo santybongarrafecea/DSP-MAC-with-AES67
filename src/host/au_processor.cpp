@@ -220,7 +220,17 @@ std::vector<ParamInfo> AuProcessor::params() const {
     p.min = info.minValue;
     p.max = info.maxValue;
     p.def = info.defaultValue;
-    out.push_back(p);
+    switch (info.unit) {
+      case kAudioUnitParameterUnit_Decibels: p.unit = "dB"; break;
+      case kAudioUnitParameterUnit_Hertz: p.unit = "Hz"; break;
+      case kAudioUnitParameterUnit_Milliseconds: p.unit = "ms"; break;
+      case kAudioUnitParameterUnit_Seconds: p.unit = "s"; break;
+      case kAudioUnitParameterUnit_Percent: p.unit = "%"; break;
+      case kAudioUnitParameterUnit_Cents: p.unit = "cents"; break;
+      case kAudioUnitParameterUnit_Ratio: p.unit = ":1"; break;
+      default: break;
+    }
+    if (info.flags & kAudioUnitParameterFlag_IsReadable) out.push_back(p);
   }
   return out;
 }

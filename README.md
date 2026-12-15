@@ -140,8 +140,10 @@ celular en la misma red):
 Cada canal tiene, de arriba a abajo: entrada, meter de entrada, bypass del canal, 8 slots
 de plugins, meter de salida, mute, nombre, grupo de delay y el recuadro de uso total.
 
-- **Slots**: tocá `+` para elegir un plugin. Tocá un plugin para bypassearlo; mantenelo
-  apretado (o clic derecho) para subirlo, bajarlo, reemplazarlo o quitarlo.
+- **Slots**: tocá `+` para elegir un plugin. Tocá un plugin para ver y cambiar sus
+  parámetros (con buscador; doble clic en un control vuelve al valor por defecto). El botón
+  chico de la izquierda lo bypassea. Mantenelo apretado (o clic derecho) para subirlo,
+  bajarlo, reemplazarlo o quitarlo.
 - **Colores**: al lado de cada plugin, un recuadro muestra cuánto DSP usa y cuánta latencia
   agrega (verde, amarillo, naranja, rojo). El recuadro de abajo del canal hace lo mismo con
   el canal entero.
@@ -193,4 +195,4 @@ protocolo.
 ## Próximas fases
 
 5. Pruebas de horas sin clicks y medición de latencia real con la CL5.
-6. Edición de parámetros de plugins desde la UI y canales estéreo.
+6. Abrir la ventana propia del plugin en la Mac y canales estéreo.

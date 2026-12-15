@@ -294,7 +294,17 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     if (ok) {
       std::string e;
       save_file(e);
-      return "";  // los parámetros no cambian el estado visible
+      // Respuesta solo para quien lo cambió: el texto del valor ("-6.0 dB").
+      const uint32_t id = uint32_t(m.get("id").as_int());
+      const float v = float(m.get("value").as_number());
+      Json j = Json::object();
+      j["type"] = "param";
+      j["strip"] = strip;
+      j["slot"] = slot;
+      j["id"] = id;
+      j["value"] = v;
+      j["text"] = mixer_.param_text(strip, slot, id, v);
+      return j.dump();
     }
   } else if (cmd == "slot.params") {
     std::vector<host::ParamInfo> ps;
@@ -314,9 +324,12 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
       p["default"] = ps[k].def;
       p["unit"] = ps[k].unit;
       p["value"] = vals[k];
+      p["text"] = mixer_.param_text(strip, slot, ps[k].id, vals[k]);
       arr.push_back(p);
     }
     j["params"] = arr;
+    const auto info = mixer_.info();
+    if (strip >= 0 && size_t(strip) < info.size()) j["name"] = info[size_t(strip)].slots[size_t(slot)].name;
     return j.dump();
   } else if (cmd == "catalog") {
     return catalog_message();

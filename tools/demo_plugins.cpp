@@ -1,6 +1,9 @@
 #include "demo_plugins.hpp"
 
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 
 #include "host/builtin.hpp"
 
@@ -36,13 +39,28 @@ class DemoProcessor : public host::Processor {
     while (std::chrono::steady_clock::now() < end) {
     }
     delay_.process(io, ch, n);
+    const float g = std::pow(10.0f, vals_[2].load() / 20.0f);
+    for (int c = 0; c < ch; ++c)
+      for (uint32_t i = 0; i < n; ++i) io[c][i] *= g;
   }
   uint32_t latency_samples() const override { return delay_.latency_samples(); }
+  // Parámetros de muestra para probar el panel (solo "Salida" cambia el audio).
+  std::vector<host::ParamInfo> params() const override {
+    return {{0, "Umbral", -60, 0, -18, "dB"}, {1, "Ratio", 1, 20, 4, ":1"},
+            {2, "Salida", -24, 24, 0, "dB"}, {3, "Ataque", 0.1f, 100, 10, "ms"}};
+  }
+  bool set_param(uint32_t id, float v) override {
+    if (id >= vals_.size()) return false;
+    vals_[id] = v;
+    return true;
+  }
+  float get_param(uint32_t id) const override { return id < vals_.size() ? vals_[id].load() : 0.0f; }
 
  private:
   std::string name_;
   double us_;
   host::DelayProcessor delay_;
+  std::array<std::atomic<float>, 4> vals_{{{-18.0f}, {4.0f}, {0.0f}, {10.0f}}};
 };
 }  // namespace
 
