@@ -173,6 +173,36 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .menu button:hover { background: #e0e0e0; }
 .toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); background: var(--lv4); color: #fff; padding: 8px 14px; border: 1px solid var(--dark); z-index: 20; max-width: 90vw; }
 .conn { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(156,156,156,.85); font-size: 14px; font-weight: 600; z-index: 30; }
+
+/* ---- Teléfono: páginas con barra de pestañas abajo ---- */
+.tabs, #ppage, .chead { display: none; }
+body.phone { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
+body.phone .tabs { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+body.phone .tabs button { flex: 1 1 0; height: 58px; border: 0; border-right: 1px solid var(--line); background: var(--btn); font-weight: 600; font-size: 12px; line-height: 1.15; padding: 0 2px; }
+body.phone .tabs button:last-child { border-right: 0; }
+body.phone .tabs button.on { background: var(--dark); color: #fff; }
+body.phone .legend, body.phone .keypanel, body.phone .showbox, body.phone .scenes, body.phone #audio-btn, body.phone .spacer { display: none; }
+body.phone header { gap: 6px; padding: 6px 8px; }
+body.phone .chips .chip { padding: 4px 6px; font-size: 11px; }
+body.phone[data-page=tono] .wrap, body.phone[data-page=escenas] .main, body.phone[data-page=audio] .main { display: none; }
+body.phone[data-page=tono] .keypanel { display: block; flex: 1 1 auto; margin: 8px; position: static; }
+body.phone[data-page=tono] .keypanel .kname { font-size: 28px; }
+body.phone[data-page=tono] .keypanel .klbl { font-size: 12px; margin-top: 14px; }
+body.phone[data-page=tono] .keypanel button { min-height: 52px; font-size: 18px; }
+body.phone[data-page=tono] .keypanel .kscales button { font-size: 15px; }
+body.phone[data-page=escenas] .scenes { display: flex; width: 100%; padding: 4px 0; }
+body.phone[data-page=escenas] #scenes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; width: 100%; margin: 4px 0; }
+body.phone[data-page=escenas] .scenes .hbtn { height: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.phone[data-page=escenas] #save { width: 100%; }
+body.phone[data-page=escenas] #ppage, body.phone[data-page=audio] #ppage { display: block; padding: 8px; }
+#ppage .dialog { width: 100%; max-height: none; }
+#ppage .dialog .item, #ppage .dialog .hbtn { min-height: 44px; }
+#ppage .dialog select, #ppage .dialog input { min-height: 40px; }
+body.phone[data-page=canal] { --strip-w: min(360px, calc(100vw - 16px)); }
+body.phone[data-page=canal] .chead { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--panel); }
+body.phone[data-page=canal] .chead button { flex: 0 0 64px; height: 48px; border: 1px solid var(--line); background: var(--btn); font-size: 20px; font-weight: 700; }
+body.phone[data-page=canal] .chead span { flex: 1 1 auto; text-align: center; font-weight: 700; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.phone[data-page=canal] .slot, body.phone[data-page=canal] .tbtn, body.phone[data-page=canal] select.input { min-height: 44px; font-size: 14px; }
 </style>
 </head>
 <body>
@@ -202,6 +232,7 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
   <span id="groups" class="sw"></span>
   <span class="hint">Tocá un plugin para ver sus parámetros; el botón de la izquierda lo bypassea. Mantenelo apretado (o clic derecho) para moverlo o quitarlo.</span>
 </div>
+<div class="chead"><button id="cprev" aria-label="Canal anterior">◀</button><span id="cname"></span><button id="cnext" aria-label="Canal siguiente">▶</button></div>
 <div class="main">
 <div class="wrap"><div class="mixer" id="mixer"></div></div>
 <aside class="keypanel" aria-label="Tonalidad para los plugins de afinación">
@@ -288,10 +319,19 @@ function meterHtml(cls, h, marks) {
 function render() {
   const mixer = document.getElementById('mixer');
   const n = state.strips.length, rows = rowsFor(state.slots);
-  mixer.style.gridTemplateColumns = 'repeat(' + n + ', var(--strip-w))';
+  const single = typeof isPhone === 'function' && isPhone() && phonePage === 'canal';
+  if (single) {
+    phoneStrip = Math.min(Math.max(0, phoneStrip), n - 1);
+    const cs = state.strips[phoneStrip];
+    document.getElementById('cname').textContent = (phoneStrip + 1) + ' · ' + (cs ? cs.name : '');
+  }
+  mixer.style.gridTemplateColumns = single ? 'var(--strip-w)' : 'repeat(' + n + ', var(--strip-w))';
   mixer.style.gridTemplateRows = rows.map((r) => (r.startsWith('slot') || r === 'pitch') ? 'minmax(34px, auto)' : 'auto').join(' ');
   mixer.innerHTML = '';
+  if (typeof phoneInit === 'function') phoneInit();
   const place = (node, col, row) => {
+    if (single && col !== phoneStrip) return node;  // se crea igual (meters), pero no se muestra
+    if (single) col = 0;
     node.style.gridColumn = String(col + 1);
     node.style.gridRow = String(rows.indexOf(row) + 1);
     mixer.appendChild(node);
@@ -300,9 +340,11 @@ function render() {
   const div = (cls, html) => { const d = document.createElement('div'); d.className = cls; if (html) d.innerHTML = html; return d; };
 
   state.strips.forEach((s, i) => {
-    const bg = div('stripbg');
-    bg.style.gridColumn = String(i + 1); bg.style.gridRow = '1 / -1';
-    mixer.appendChild(bg);
+    if (!single || i === phoneStrip) {
+      const bg = div('stripbg');
+      bg.style.gridColumn = String(single ? 1 : i + 1); bg.style.gridRow = '1 / -1';
+      mixer.appendChild(bg);
+    }
     const e = el[i] = {};
 
     // Entrada
@@ -1032,7 +1074,7 @@ function showShows(refresh) {
   btn('Guardar como…', 'Guardar con otro nombre', () => saveShow(true));
   btn('Descargar', 'Bajar el show actual como archivo .dspshow (para llevarlo a otra compu)', () => send({ cmd: 'show.export' }));
   btn('Subir archivo…', 'Abrir un archivo .dspshow de esta compu o tablet', () => showFile.click());
-  ov.appendChild(dlg); document.body.appendChild(ov);
+  mountDialog(ov, dlg, 'escenas');
 }
 function downloadShow(m) {
   // Dentro de DSP Local (ventana de la app en la Mac) la app pregunta dónde guardarlo.
@@ -1117,7 +1159,7 @@ function showAudio(m) {
     send({ cmd: 'audio.apply', config: cfg });
   };
   btns.appendChild(cancel); btns.appendChild(ok);
-  ov.appendChild(dlg); document.body.appendChild(ov);
+  if (mountDialog(ov, dlg, 'audio')) cancel.onclick = () => setPage('mixer');
 }
 
 // ---- Interfaz original del plugin, transmitida desde la Mac ----
@@ -1226,6 +1268,71 @@ document.addEventListener('keydown', (ev) => {
   else closeAll();
 });
 connect();
+</script>
+<div id="ppage"></div>
+<nav class="tabs" aria-label="Páginas">
+  <button data-p="mixer">Mixer</button><button data-p="canal">Canal</button><button data-p="tono">Tonalidad</button><button data-p="escenas">Escenas<br>y shows</button><button data-p="audio">Audio</button>
+</nav>
+<script>
+// ---- Teléfono: páginas ----
+const phoneMQ = matchMedia('(max-width: 760px)');
+let phonePage = localStorage.getItem('dspPhonePage') || 'mixer';
+let phoneStrip = Number(localStorage.getItem('dspPhoneStrip') || 0) || 0;
+function isPhone() { return phoneMQ.matches; }
+function applyPhone() {
+  document.body.classList.toggle('phone', isPhone());
+  document.body.dataset.page = phonePage;
+  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.p === phonePage));
+}
+function setPage(p) {
+  phonePage = p; localStorage.setItem('dspPhonePage', p);
+  closeAll(); document.getElementById('ppage').innerHTML = '';
+  applyPhone();
+  if (p === 'audio') send({ cmd: 'audio.devices' });
+  if (p === 'escenas' && state) showShows();
+  if (state) render();
+  window.scrollTo(0, 0);
+}
+function stepStrip(d) {
+  if (!state) return;
+  const n = state.strips.length;
+  phoneStrip = (phoneStrip + d + n) % n; localStorage.setItem('dspPhoneStrip', String(phoneStrip));
+  render();
+}
+document.querySelectorAll('.tabs button').forEach((b) => { b.onclick = () => setPage(b.dataset.p); });
+document.getElementById('cprev').onclick = () => stepStrip(-1);
+document.getElementById('cnext').onclick = () => stepStrip(1);
+phoneMQ.addEventListener('change', () => { document.getElementById('ppage').innerHTML = ''; applyPhone(); if (state) render(); });
+// Deslizar el dedo a los costados en la página Canal cambia de canal.
+(() => {
+  let x0 = null, y0 = 0;
+  const w = document.querySelector('.wrap');
+  w.addEventListener('touchstart', (e) => { if (isPhone() && phonePage === 'canal' && e.touches.length === 1) { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; } }, { passive: true });
+  w.addEventListener('touchend', (e) => {
+    if (x0 === null) return;
+    const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0; x0 = null;
+    if (Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy)) stepStrip(dx < 0 ? 1 : -1);
+  }, { passive: true });
+})();
+// En el teléfono, Shows y Audio se muestran como página en vez de ventana.
+function mountDialog(ov, dlg, page) {
+  if (isPhone() && phonePage === page) {
+    const pp = document.getElementById('ppage');
+    pp.innerHTML = ''; dlg.classList.add('inline'); pp.appendChild(dlg);
+    return true;
+  }
+  ov.appendChild(dlg); document.body.appendChild(ov);
+  return false;
+}
+// Al abrir la página directo en Escenas o Audio, cargar su contenido cuando llega el estado.
+let phoneInitDone = false;
+function phoneInit() {
+  if (phoneInitDone || !isPhone()) return;
+  phoneInitDone = true;
+  if (phonePage === 'escenas') setTimeout(() => showShows(), 0);
+  if (phonePage === 'audio') send({ cmd: 'audio.devices' });
+}
+applyPhone();
 </script>
 </body>
 </html>
