@@ -23,7 +23,9 @@
 
 namespace dspaes::mixer {
 
-constexpr int kSlots = 8;
+constexpr int kSlots = 8;        // slots comunes (0..7)
+constexpr int kPitchSlot = 8;    // slot de afinación (Auto-Tune, etc.): se procesa primero
+constexpr int kAllSlots = 9;
 constexpr int kGroups = 3;  // grupos de delay 1..3 (0 = sin grupo)
 
 struct SlotInfo {
@@ -45,12 +47,12 @@ struct StripInfo {
   int group = 0;
   uint32_t latency = 0;  // suma de los plugins
   uint32_t comp = 0;     // retardo agregado para alinear con su grupo
-  std::array<SlotInfo, kSlots> slots;
+  std::array<SlotInfo, kAllSlots> slots;
 };
 
 struct Meters {
   std::vector<float> in_peak, out_peak;           // lineal, pico desde la lectura anterior
-  std::vector<std::array<float, kSlots>> load;    // fracción del tiempo real por slot
+  std::vector<std::array<float, kAllSlots>> load;    // fracción del tiempo real por slot
   float total_load = 0;
 };
 
@@ -116,7 +118,7 @@ class Mixer {
     std::string name;
     int channels = 1;
     int group = 0;
-    std::array<SlotModel, kSlots> slots;
+    std::array<SlotModel, kAllSlots> slots;
     std::shared_ptr<host::DelayProcessor> comp;
     uint32_t comp_samples = 0;
   };
@@ -133,7 +135,7 @@ class Mixer {
     std::atomic<bool> mute{false};
     std::atomic<bool> bypass{false};
     std::atomic<float> in_peak{0}, out_peak{0};
-    std::array<SlotCtl, kSlots> slots;
+    std::array<SlotCtl, kAllSlots> slots;
     float gain = 1.0f;  // solo audio: rampa de mute
   };
   struct Graph {
@@ -143,7 +145,7 @@ class Mixer {
     };
     struct Strip {
       int channels = 1;
-      std::array<Slot, kSlots> slots;
+      std::array<Slot, kAllSlots> slots;
       std::shared_ptr<host::DelayProcessor> comp;
     };
     std::vector<Strip> strips;

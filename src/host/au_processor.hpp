@@ -34,6 +34,7 @@ class AuProcessor : public Processor {
   std::vector<ParamInfo> params() const override;
   bool set_param(uint32_t id, float value) override;
   float get_param(uint32_t id) const override;
+  std::string param_text(uint32_t id, float value) const override;
   NativeKind native_kind() const override { return NativeKind::AudioUnit; }
   void* native_handle() const override { return au_; }
 

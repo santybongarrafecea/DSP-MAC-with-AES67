@@ -31,7 +31,21 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 .legend .sw { display: inline-flex; align-items: center; gap: 5px; }
 .legend .sq { width: 12px; height: 12px; border: 1px solid var(--dark); }
 .legend .tag { padding: 1px 5px; border: 1px solid var(--dark); font-weight: 600; }
-.wrap { overflow-x: auto; padding: 8px; }
+.main { display: flex; align-items: flex-start; }
+.wrap { overflow-x: auto; padding: 8px; flex: 1 1 auto; min-width: 0; }
+.keypanel { flex: 0 0 150px; margin: 8px 8px 8px 0; padding: 8px; background: var(--panel); border: 1px solid var(--line); position: sticky; top: 8px; }
+.keypanel .kt { font-weight: 700; letter-spacing: .08em; font-size: 11px; }
+.keypanel .kname { margin: 6px 0 8px; font-size: 20px; font-weight: 700; }
+.keypanel .klbl { margin: 8px 0 4px; font-size: 10px; font-weight: 700; color: #333; }
+.keypanel .kgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+.keypanel .kacc { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
+.keypanel .kscales { display: grid; gap: 3px; }
+.keypanel button { min-height: 32px; border: 1px solid var(--line); background: var(--btn); font-weight: 700; padding: 0 4px; }
+.keypanel button.on { background: var(--dark); color: #fff; }
+.keypanel .kscales button { font-weight: 600; text-align: left; padding: 0 8px; }
+.keypanel .kres { margin-top: 10px; font-size: 11px; color: #222; }
+.keypanel .kres .bad { color: #8a1c1c; }
+.slot.empty.pitch { font-size: 10px; font-weight: 700; letter-spacing: .05em; }
 /* Una grilla: columnas = canales, filas = secciones. Así cada sección mide lo mismo en
    todos los canales: si un nombre de plugin ocupa dos líneas, esa fila crece en todos. */
 .mixer { display: grid; column-gap: 4px; row-gap: 6px; width: max-content; position: relative; padding: 6px 0; }
@@ -138,7 +152,20 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
   <span id="groups" class="sw"></span>
   <span class="hint">Tocá un plugin para ver sus parámetros; el botón de la izquierda lo bypassea. Mantenelo apretado (o clic derecho) para moverlo o quitarlo.</span>
 </div>
+<div class="main">
 <div class="wrap"><div class="mixer" id="mixer"></div></div>
+<aside class="keypanel" aria-label="Tonalidad para los plugins de afinación">
+  <div class="kt">TONALIDAD</div>
+  <div class="kname" id="kname">–</div>
+  <div class="klbl">Nota</div>
+  <div class="kgrid" id="kroots"></div>
+  <div class="klbl">Alteración</div>
+  <div class="kacc" id="kacc"></div>
+  <div class="klbl">Escala</div>
+  <div class="kscales" id="kscales"></div>
+  <div class="kres" id="kres">Se aplica a los plugins del slot de afinación de todos los canales.</div>
+</aside>
+</div>
 <div class="conn" id="conn">Conectando con el servidor…</div>
 
 <script>
@@ -176,7 +203,8 @@ function connect() {
   ws.onmessage = (ev) => {
     if (typeof ev.data !== 'string') { onFrame(ev.data); return; }
     const m = JSON.parse(ev.data);
-    if (m.type === 'state') { state = m; render(); }
+    if (m.type === 'state') { state = m; render(); renderKey(); }
+    else if (m.type === 'key_result') showKeyResults(m.results);
     else if (m.type === 'meters') updateMeters(m);
     else if (m.type === 'catalog') { catalog = m.plugins; failedPlugins = m.failed || []; }
     else if (m.type === 'status') updateStatus(m);
@@ -189,9 +217,9 @@ function connect() {
 }
 
 // ---- Render ----
-const ROWS = ['input', 'inmeter', 'bypass'];
+const ROWS = ['pitch', 'input', 'inmeter', 'bypass'];
 function rowsFor(slots) {
-  const r = ROWS.slice();
+  const r = ROWS.filter((x) => x !== 'pitch' || (state && state.pitch_slot !== undefined));
   for (let j = 0; j < slots; j++) r.push('slot' + j);
   return r.concat(['outmeter', 'output', 'mute', 'name', 'bottom']);
 }
@@ -206,7 +234,7 @@ function render() {
   const mixer = document.getElementById('mixer');
   const n = state.strips.length, rows = rowsFor(state.slots);
   mixer.style.gridTemplateColumns = 'repeat(' + n + ', var(--strip-w))';
-  mixer.style.gridTemplateRows = rows.map((r) => r.startsWith('slot') ? 'minmax(34px, auto)' : 'auto').join(' ');
+  mixer.style.gridTemplateRows = rows.map((r) => (r.startsWith('slot') || r === 'pitch') ? 'minmax(34px, auto)' : 'auto').join(' ');
   mixer.innerHTML = '';
   const place = (node, col, row) => {
     node.style.gridColumn = String(col + 1);
@@ -243,7 +271,7 @@ function render() {
     c3.appendChild(byp); place(c3, i, 'bypass');
 
     e.loads = [];
-    for (let j = 0; j < state.slots; j++) {
+    const slotCell = (j, row) => {
       const c = div('cell');
       const p = s.slots[j];
       const b = document.createElement('button');
@@ -269,15 +297,18 @@ function render() {
         b.oncontextmenu = (ev) => { ev.preventDefault(); clearTimeout(timer); openMenu(ev.clientX, ev.clientY); };
         b.onclick = () => { if (!long) openParams(i, j); };
         wrap.appendChild(pw); wrap.appendChild(b);
-        c.appendChild(wrap); place(c, i, 'slot' + j);
-        continue;
+        c.appendChild(wrap); place(c, i, row);
+        return;
       } else {
-        b.className = 'slot empty'; b.textContent = '+';
-        b.setAttribute('aria-label', 'Agregar plugin en el slot ' + (j + 1) + ' del canal ' + (i + 1));
+        const pitch = j === state.pitch_slot;
+        b.className = 'slot empty' + (pitch ? ' pitch' : ''); b.textContent = pitch ? '+ AFINACIÓN' : '+';
+        b.setAttribute('aria-label', pitch ? 'Agregar un plugin de afinación al canal ' + (i + 1) : 'Agregar plugin en el slot ' + (j + 1) + ' del canal ' + (i + 1));
         b.onclick = () => pickPlugin(i, j, b);
       }
-      c.appendChild(b); place(c, i, 'slot' + j);
-    }
+      c.appendChild(b); place(c, i, row);
+    };
+    for (let j = 0; j < state.slots; j++) slotCell(j, 'slot' + j);
+    if (state.pitch_slot !== undefined) slotCell(state.pitch_slot, 'pitch');
 
     const c4 = div('cell', meterHtml('out', 130, ['0', '-12', '-24', '-36', '-48', '-60']));
     e.outBar = c4.querySelector('.bar > div'); place(c4, i, 'outmeter');
@@ -424,8 +455,8 @@ function slotMenu(i, j, x, y) {
   item('Parámetros…', () => openParams(i, j));
   if (state.info && state.info.editor) item('Ver la interfaz del plugin', () => openViewer(i, j));
   item(p.bypass ? 'Activar' : 'Bypass', () => send({ cmd: 'slot.bypass', strip: i, slot: j, value: !p.bypass }));
-  if (j > 0) item('Subir', () => send({ cmd: 'slot.move', strip: i, from: j, to: j - 1 }));
-  if (j < state.slots - 1) item('Bajar', () => send({ cmd: 'slot.move', strip: i, from: j, to: j + 1 }));
+  if (j !== state.pitch_slot && j > 0) item('Subir', () => send({ cmd: 'slot.move', strip: i, from: j, to: j - 1 }));
+  if (j !== state.pitch_slot && j < state.slots - 1) item('Bajar', () => send({ cmd: 'slot.move', strip: i, from: j, to: j + 1 }));
   item('Reemplazar…', () => pickPlugin(i, j, null));
   item('Quitar', () => send({ cmd: 'slot.remove', strip: i, slot: j }));
   document.body.appendChild(menu);
@@ -440,13 +471,14 @@ function pickPlugin(i, j, btn) {
   ov.innerHTML = '<div class="dialog" role="dialog" aria-label="Elegir plugin"><h2></h2>' +
     '<input class="search" placeholder="Buscar plugin" aria-label="Buscar plugin"><div class="list"></div>' +
     '<div class="actions"><button class="hbtn">Cancelar</button></div></div>';
-  ov.querySelector('h2').textContent = state.strips[i].name + ' · slot ' + (j + 1);
+  const pitchOnly = j === state.pitch_slot;
+  ov.querySelector('h2').textContent = state.strips[i].name + (pitchOnly ? ' · afinación' : ' · slot ' + (j + 1));
   const list = ov.querySelector('.list'), search = ov.querySelector('.search');
   const draw = () => {
     const q = search.value.toLowerCase();
     list.innerHTML = '';
     let maker = null;
-    catalog.filter((p) => !q || p.name.toLowerCase().includes(q) || p.maker.toLowerCase().includes(q)).forEach((p) => {
+    catalog.filter((p) => (!pitchOnly || p.pitch) && (!q || p.name.toLowerCase().includes(q) || p.maker.toLowerCase().includes(q))).forEach((p) => {
       if (p.maker !== maker) { maker = p.maker; const h = document.createElement('div'); h.className = 'maker'; h.textContent = maker || 'Otros'; list.appendChild(h); }
       const b = document.createElement('button'); b.className = 'item'; b.textContent = p.name;
       if (p.format) { const f = document.createElement('span'); f.className = 'fmt'; f.textContent = p.format; b.appendChild(f); }
@@ -457,7 +489,7 @@ function pickPlugin(i, j, btn) {
       };
       list.appendChild(b);
     });
-    if (!list.children.length) list.textContent = catalog.length ? 'Ningún plugin coincide.' : 'No hay plugins instalados.';
+    if (!list.children.length) list.textContent = pitchOnly ? 'No encontré plugins de afinación (Auto-Tune, Waves Tune, Melodyne…).' : catalog.length ? 'Ningún plugin coincide.' : 'No hay plugins instalados.';
     if (failedPlugins.length) {
       const d = document.createElement('details'); d.className = 'failed';
       const sm = document.createElement('summary');
@@ -537,6 +569,46 @@ function updateParam(m) {
   if (!paramView || m.strip !== paramView.strip || m.slot !== paramView.slot) return;
   const r = paramView.rows.get(m.id); if (!r) return;
   r.val.textContent = fmtValue({ text: m.text, unit: r.p.unit }, m.value);
+}
+
+// ---- Tonalidad global (plugins de afinación) ----
+const KEY_ROOTS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+const KEY_ACC = [['b', '♭'], ['', '♮'], ['#', '♯']];
+const KEY_SCALES = [['major', 'Mayor'], ['minor', 'Menor'], ['chromatic', 'Cromática'], ['harmonic_minor', 'Menor armónica'], ['melodic_minor', 'Menor melódica']];
+let keySel = { letter: 'C', acc: '', scale: 'major' };
+function sendKey() { send(Object.assign({ cmd: 'key.set' }, keySel)); }
+function renderKey() {
+  const k = state && state.key;
+  if (!k) return;
+  if (k.set) keySel = { letter: k.letter, acc: k.acc, scale: k.scale };
+  const sc = KEY_SCALES.find((x) => x[0] === keySel.scale);
+  document.getElementById('kname').textContent = k.set ? keySel.letter + (KEY_ACC.find((a) => a[0] === keySel.acc) || ['', ''])[1].replace('♮', '') + ' ' + (sc ? sc[1].toLowerCase() : keySel.scale) : 'Sin elegir';
+  const mk = (host, items, cur, onpick) => {
+    host.innerHTML = '';
+    items.forEach(([v, t]) => {
+      const b = document.createElement('button'); b.textContent = t;
+      if (k.set && v === cur) b.className = 'on';
+      b.setAttribute('aria-pressed', String(k.set && v === cur));
+      b.onclick = () => onpick(v); host.appendChild(b);
+    });
+  };
+  mk(document.getElementById('kroots'), KEY_ROOTS.map((r) => [r, r]), keySel.letter, (v) => { keySel.letter = v; sendKey(); });
+  mk(document.getElementById('kacc'), KEY_ACC, keySel.acc, (v) => { keySel.acc = v; sendKey(); });
+  mk(document.getElementById('kscales'), KEY_SCALES, keySel.scale, (v) => { keySel.scale = v; sendKey(); });
+  showKeyResults(k.results || []);
+}
+function showKeyResults(res) {
+  const box = document.getElementById('kres');
+  if (!res.length) { box.textContent = 'Se aplica a los plugins del slot de afinación de todos los canales.'; return; }
+  box.innerHTML = '';
+  const ok = res.filter((r) => r.ok).length;
+  const h = document.createElement('div'); h.textContent = 'Aplicada en ' + ok + ' de ' + res.length + (res.length === 1 ? ' plugin' : ' plugins') + '.';
+  box.appendChild(h);
+  res.filter((r) => !r.ok || r.detail !== 'tónica y escala').forEach((r) => {
+    const d = document.createElement('div'); d.className = r.ok ? '' : 'bad';
+    d.textContent = state.strips[r.strip].name + ' · ' + r.plugin + ': ' + r.detail;
+    box.appendChild(d);
+  });
 }
 
 // ---- Audio y MIDI (placa por Core Audio o red AES67) ----

@@ -235,6 +235,16 @@ En macOS también se compilan dos apps en `build/`:
 La primera vez macOS pide permiso de micrófono para leer las entradas de la placa. MIDI: por
 ahora se elige la entrada y se ve la actividad; asignar controles viene después.
 
+### Afinación y tonalidad global
+
+Arriba de cada canal hay un slot **AFINACIÓN** que solo acepta plugins de afinación (Auto-Tune,
+Waves Tune, Melodyne y similares; se reconocen por el nombre) y se procesa antes que los demás.
+El panel **TONALIDAD** de la derecha elige nota, alteración (♭ ♮ ♯) y escala, y la aplica a la vez
+a todos los plugins de ese slot: busca en cada uno el parámetro de tónica ("Key", "Root") y el de
+escala ("Scale") y el valor cuyo texto coincide ("C#", "Db", "Minor"...). Abajo del panel se ve en
+cuáles funcionó. La tonalidad se guarda en las escenas (cada canción puede tener la suya) y un
+afinador nuevo la toma al cargarse. En modo demo hay un "Demo Tune" para probarlo.
+
 ## Próximas fases
 
 5. Pruebas de horas sin clicks y medición de latencia real con la CL5.

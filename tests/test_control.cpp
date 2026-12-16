@@ -12,6 +12,7 @@
 
 #include "check.hpp"
 #include "control/mixer_api.hpp"
+#include "control/key_sync.hpp"
 #include "control/ws_server.hpp"
 #include "mixer/mixer.hpp"
 #include "util/json.hpp"
@@ -52,14 +53,44 @@ class FakeProc : public host::Processor {
   uint32_t lat_;
 };
 
+// Afinador falso al estilo VST3: valores normalizados 0..1 con texto ("C♯", "Minor").
+class FakeTune : public host::Processor {
+ public:
+  std::string name() const override { return "Fake Tune"; }
+  bool prepare(double, uint32_t, int, std::string&) override { return true; }
+  void process(float* const*, int, uint32_t) override {}
+  std::vector<host::ParamInfo> params() const override {
+    host::ParamInfo a, b, c;
+    a.id = 1, a.name = "Keyboard Mode";
+    b.id = 2, b.name = "Key";
+    c.id = 3, c.name = "Scale";
+    return {a, b, c};
+  }
+  bool set_param(uint32_t id, float v) override {
+    if (id < 1 || id > 3) return false;
+    v_[id - 1] = v;
+    return true;
+  }
+  float get_param(uint32_t id) const override { return id >= 1 && id <= 3 ? v_[id - 1] : 0; }
+  std::string param_text(uint32_t id, float v) const override {
+    static const char* k[12] = {"C", "C\xE2\x99\xAF", "D", "E\xE2\x99\xAD", "E", "F", "F#", "G", "A\xE2\x99\xAD", "A", "Bb", "B"};
+    if (id == 2) return k[int(std::lround(v * 11))];
+    if (id == 3) return std::lround(v * 2) == 0 ? "Major" : std::lround(v * 2) == 1 ? "Minor" : "Chromatic";
+    return "x";
+  }
+  float v_[3] = {0, 0, 0};
+};
+
 void setup(mixer::Mixer& m) {
-  m.set_catalog({{"x:double", "Double", "Test", {}},
+  m.set_catalog({{"x:tune", "Fake Tune", "Test", {}},
+                 {"x:double", "Double", "Test", {}},
                  {"x:lat10", "Lat 10", "Test", {}},
                  {"x:lat30", "Lat 30", "Test", {}},
                  {"x:broken", "Roto", "Test", {}}});
   m.set_factory([](const mixer::CatalogEntry& e, int, std::string& err)
                     -> std::unique_ptr<host::Processor> {
     if (e.id == "x:double") return std::make_unique<FakeProc>(2.0f, 0);
+    if (e.id == "x:tune") return std::make_unique<FakeTune>();
     if (e.id == "x:lat10") return std::make_unique<FakeProc>(1.0f, 10);
     if (e.id == "x:lat30") return std::make_unique<FakeProc>(1.0f, 30);
     err = "no se pudo cargar";
@@ -404,12 +435,56 @@ void test_server() {
 
 }  // namespace
 
+void test_key() {
+  // Nombres de notas.
+  CHECK(control::root_from("C", "#") == 1);
+  CHECK(control::root_from("D", "b") == 1);
+  CHECK(control::root_from("C", "b") == 11);
+  CHECK(control::root_from("B", "#") == 0);
+  CHECK(!control::root_from("H", ""));
+
+  mixer::Mixer m(4, 4, 48000, 48);
+  setup(m);
+  control::MixerApi api(m);
+  bool changed = false;
+  std::string err;
+  // El slot de pitch solo acepta afinadores.
+  auto r = api.handle(R"({"cmd":"slot.insert","strip":0,"slot":8,"plugin":"x:double"})", changed);
+  CHECK(r.find("afinación") != std::string::npos);
+  r = api.handle(R"({"cmd":"slot.insert","strip":0,"slot":8,"plugin":"x:tune"})", changed);
+  CHECK(r.empty());
+  r = api.handle(R"({"cmd":"slot.insert","strip":2,"slot":8,"plugin":"x:tune"})", changed);
+  CHECK(r.empty());
+  CHECK(!m.move(0, 8, 0, err));
+
+  // Re bemol menor (= C#): "Keyboard Mode" no se toca, "Key" va a C♯ y "Scale" a Minor.
+  r = api.handle(R"({"cmd":"key.set","letter":"D","acc":"b","scale":"minor"})", changed);
+  CHECK(changed && r.find("key_result") != std::string::npos);
+  for (int s : {0, 2}) {
+    auto p = m.processor(s, mixer::kPitchSlot);
+    CHECK(p && std::lround(p->get_param(2) * 11) == 1);
+    CHECK(p && std::lround(p->get_param(3) * 2) == 1);
+    CHECK(p && p->get_param(1) == 0.0f);
+  }
+  // E bemol mayor: texto "E♭".
+  api.handle(R"({"cmd":"key.set","letter":"E","acc":"b","scale":"major"})", changed);
+  CHECK(std::lround(m.processor(0, mixer::kPitchSlot)->get_param(2) * 11) == 3);
+  CHECK(std::lround(m.processor(0, mixer::kPitchSlot)->get_param(3) * 2) == 0);
+  // Un afinador nuevo toma la tonalidad al cargarse; la tonalidad viaja en las escenas.
+  api.handle(R"({"cmd":"slot.insert","strip":3,"slot":8,"plugin":"x:tune"})", changed);
+  CHECK(std::lround(m.processor(3, mixer::kPitchSlot)->get_param(2) * 11) == 3);
+  const auto snap = api.snapshot();
+  CHECK(snap.get("key").get("letter").as_string() == "E");
+  CHECK(api.state_message().find("\"pitch_slot\":8") != std::string::npos);
+}
+
 int main() {
   test_json();
   test_ws_key();
   test_display_names();
   test_mixer();
   test_api();
+  test_key();
   test_server();
   TEST_MAIN_END();
 }

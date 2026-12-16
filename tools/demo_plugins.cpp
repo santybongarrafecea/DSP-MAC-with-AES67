@@ -62,15 +62,46 @@ class DemoProcessor : public host::Processor {
   host::DelayProcessor delay_;
   std::array<std::atomic<float>, 4> vals_{{{-18.0f}, {4.0f}, {0.0f}, {10.0f}}};
 };
+// Afinador simulado (como Auto-Tune o Waves Tune) para probar la tonalidad global: no
+// cambia el audio, pero publica "Key" y "Scale" con texto como los plugins reales.
+class DemoTune : public host::Processor {
+ public:
+  std::string name() const override { return "Demo Tune"; }
+  bool prepare(double, uint32_t, int, std::string&) override { return true; }
+  void process(float* const*, int, uint32_t) override {}
+  std::vector<host::ParamInfo> params() const override {
+    return {{0, "Key", 0, 11, 0, ""}, {1, "Scale", 0, 4, 0, ""}, {2, "Retune Speed", 0, 400, 20, "ms"}};
+  }
+  bool set_param(uint32_t id, float v) override {
+    if (id >= vals_.size()) return false;
+    vals_[id] = v;
+    return true;
+  }
+  float get_param(uint32_t id) const override { return id < vals_.size() ? vals_[id].load() : 0.0f; }
+  std::string param_text(uint32_t id, float v) const override {
+    static const char* keys[12] = {"C", "C#/Db", "D", "D#/Eb", "E", "F", "F#/Gb", "G", "G#/Ab", "A", "A#/Bb", "B"};
+    static const char* scales[5] = {"Major", "Minor", "Chromatic", "Harmonic Minor", "Melodic Minor"};
+    const int i = int(std::lround(v));
+    if (id == 0 && i >= 0 && i < 12) return keys[i];
+    if (id == 1 && i >= 0 && i < 5) return scales[i];
+    if (id == 2) return std::to_string(i) + " ms";
+    return "";
+  }
+
+ private:
+  std::array<std::atomic<float>, 3> vals_{{{0.0f}, {0.0f}, {20.0f}}};
+};
 }  // namespace
 
 std::vector<mixer::CatalogEntry> demo_catalog() {
   std::vector<mixer::CatalogEntry> out;
   for (const auto& s : kSpecs) out.push_back({s.id, s.name, "Demo", {}, {}});
+  out.push_back({"demo:tune", "Demo Tune", "Demo", {}, {}});
   return out;
 }
 
 std::unique_ptr<host::Processor> create_demo(const std::string& id) {
+  if (id == "demo:tune") return std::make_unique<DemoTune>();
   for (const auto& s : kSpecs) {
     if (id == s.id) return std::make_unique<DemoProcessor>(s.name, s.us, s.lat);
   }

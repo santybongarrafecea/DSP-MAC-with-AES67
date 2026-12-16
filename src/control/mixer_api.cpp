@@ -1,4 +1,5 @@
 #include "control/mixer_api.hpp"
+#include "control/key_sync.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -82,6 +83,8 @@ std::string MixerApi::state_message() const {
   }
   j["outputs"] = outputs;
   j["slots"] = mixer::kSlots;
+  j["pitch_slot"] = mixer::kPitchSlot;
+  j["key"] = key_json();
   j["groups"] = mixer::kGroups;
   j["sample_rate"] = mixer_.sample_rate();
   j["info"] = info_;
@@ -127,6 +130,7 @@ std::string MixerApi::catalog_message() const {
     o["name"] = e.name;
     o["maker"] = e.maker;
     o["format"] = e.format;
+    o["pitch"] = mixer::is_pitch_plugin(e);
     arr.push_back(o);
   }
   j["plugins"] = arr;
@@ -181,6 +185,13 @@ Json MixerApi::snapshot() const {
     strips.push_back(o);
   }
   snap["strips"] = strips;
+  if (key_set_) {
+    Json k = Json::object();
+    k["letter"] = key_letter_;
+    k["acc"] = key_acc_;
+    k["scale"] = key_scale_;
+    snap["key"] = k;
+  }
   return snap;
 }
 
@@ -226,8 +237,60 @@ bool MixerApi::apply(const Json& snap, std::string& error) {
       }
     }
   }
+  // La tonalidad va al final: pisa lo que traían los parámetros guardados de cada plugin.
+  const auto& k = snap.get("key");
+  if (k.is_object() && root_from(k.get("letter").as_string(), k.get("acc").as_string())) {
+    key_set_ = true;
+    key_letter_ = k.get("letter").as_string();
+    key_acc_ = k.get("acc").as_string();
+    key_scale_ = k.get("scale").as_string().empty() ? "major" : k.get("scale").as_string();
+    apply_key_all();
+  }
   error = first_error;
   return first_error.empty();
+}
+
+Json MixerApi::key_json() const {
+  Json k = Json::object();
+  k["set"] = key_set_;
+  k["letter"] = key_letter_;
+  k["acc"] = key_acc_;
+  k["scale"] = key_scale_;
+  k["results"] = key_results_;
+  return k;
+}
+
+Json MixerApi::apply_key_to(int strip) {
+  auto p = mixer_.processor(strip, mixer::kPitchSlot);
+  if (!p) return Json();
+  Key key;
+  key.root = root_from(key_letter_, key_acc_).value_or(0);
+  key.prefer_flat = key_acc_ == "b";
+  key.scale = key_scale_;
+  const auto m = match_key(*p, key);
+  std::string e, detail;
+  if (m.key_param) mixer_.set_param(strip, mixer::kPitchSlot, *m.key_param, *m.key_value, e);
+  if (m.scale_param) mixer_.set_param(strip, mixer::kPitchSlot, *m.scale_param, *m.scale_value, e);
+  if (m.key_param && m.scale_param) detail = "tónica y escala";
+  else if (m.key_param) detail = "solo la tónica (no encontré la escala \"" + key_scale_ + "\")";
+  else if (m.scale_param) detail = "solo la escala (no encontré el parámetro de tónica)";
+  else detail = "no encontré parámetros de tónica ni de escala";
+  Json r = Json::object();
+  r["strip"] = strip;
+  r["plugin"] = mixer_.info()[size_t(strip)].slots[size_t(mixer::kPitchSlot)].name;
+  r["ok"] = bool(m.key_param);
+  r["detail"] = detail;
+  return r;
+}
+
+Json MixerApi::apply_key_all() {
+  Json res = Json::array();
+  for (int s = 0; s < mixer_.strip_count(); ++s) {
+    Json r = apply_key_to(s);
+    if (!r.is_null()) res.push_back(r);
+  }
+  key_results_ = res;
+  return res;
 }
 
 bool MixerApi::load_file(std::string& error) {
@@ -306,6 +369,30 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     if (m.has("group")) ok = ok && mixer_.set_group(strip, m.get("group").as_int(0), err);
   } else if (cmd == "slot.insert") {
     ok = mixer_.insert(strip, slot, m.get("plugin").as_string(), err);
+    if (ok && slot == mixer::kPitchSlot && key_set_) {
+      // Un plugin de afinación nuevo toma la tonalidad global.
+      Json r = apply_key_to(strip);
+      Json res = Json::array();
+      for (const auto& x : key_results_.items())
+        if (x.get("strip").as_int(-1) != strip) res.push_back(x);
+      if (!r.is_null()) res.push_back(r);
+      key_results_ = res;
+    }
+  } else if (cmd == "key.set") {
+    const std::string letter = m.get("letter").as_string(), acc = m.get("acc").as_string();
+    if (!root_from(letter, acc)) return error_msg("tonalidad inválida: " + letter + acc);
+    key_set_ = true;
+    key_letter_ = letter;
+    key_acc_ = acc;
+    key_scale_ = m.get("scale").as_string().empty() ? "major" : m.get("scale").as_string();
+    Json res = apply_key_all();
+    std::string e;
+    save_file(e);
+    changed = true;
+    Json j = Json::object();
+    j["type"] = "key_result";
+    j["results"] = res;
+    return j.dump();
   } else if (cmd == "slot.remove") {
     ok = mixer_.remove(strip, slot, err);
   } else if (cmd == "slot.move") {

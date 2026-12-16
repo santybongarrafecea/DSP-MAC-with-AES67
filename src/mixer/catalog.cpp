@@ -149,4 +149,14 @@ std::string pick_variant(const CatalogEntry& e, int channels) {
   return e.variants.front();
 }
 
+bool is_pitch_plugin(const CatalogEntry& e) {
+  std::string n = e.name + " " + e.maker;
+  for (auto& c : n) c = char(std::tolower(static_cast<unsigned char>(c)));
+  if (n.find("tuner") != std::string::npos) return false;  // afinadores (solo miden)
+  for (const char* k : {"tune", "pitch", "melodyne", "graillon", "antares"}) {
+    if (n.find(k) != std::string::npos) return true;
+  }
+  return false;
+}
+
 }  // namespace dspaes::mixer

@@ -24,6 +24,7 @@ add_library(aes67_ptp
   src/util/json.cpp
   src/control/ws_server.cpp
   src/control/mixer_api.cpp
+  src/control/key_sync.cpp
   src/mixer/catalog.cpp
   src/mixer/mixer.cpp
   src/host/plugin_scanner.cpp

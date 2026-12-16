@@ -1,5 +1,7 @@
 #include "host/au_processor.hpp"
 
+#include <cmath>
+
 #if defined(__APPLE__)
 
 #include <algorithm>
@@ -237,6 +239,44 @@ std::vector<ParamInfo> AuProcessor::params() const {
 
 bool AuProcessor::set_param(uint32_t id, float value) {
   return AudioUnitSetParameter(au_, id, kAudioUnitScope_Global, 0, value, 0) == noErr;
+}
+
+// Texto del valor ("C#", "Minor", "-6.0 dB"): primero la lista de nombres de los parámetros
+// con valores fijos, después lo que el plugin devuelva para ese valor.
+std::string AuProcessor::param_text(uint32_t id, float value) const {
+  AudioUnitParameterInfo info{};
+  UInt32 isz = sizeof info;
+  const bool have_info = AudioUnitGetProperty(au_, kAudioUnitProperty_ParameterInfo, kAudioUnitScope_Global, id,
+                                              &info, &isz) == noErr;
+  if (have_info && (info.flags & kAudioUnitParameterFlag_HasCFNameString) &&
+      (info.flags & kAudioUnitParameterFlag_CFNameRelease) && info.cfNameString) {
+    CFRelease(info.cfNameString);
+  }
+  CFArrayRef names = nullptr;
+  UInt32 size = sizeof names;
+  if (AudioUnitGetProperty(au_, kAudioUnitProperty_ParameterValueStrings, kAudioUnitScope_Global, id, &names,
+                           &size) == noErr && names) {
+    const long idx = std::lround(value - (have_info ? info.minValue : 0.0f));
+    std::string r;
+    if (idx >= 0 && idx < CFArrayGetCount(names)) {
+      r = cf_to_string(static_cast<CFStringRef>(CFArrayGetValueAtIndex(names, idx)));
+    }
+    CFRelease(names);
+    if (!r.empty()) return r;
+  }
+  AudioUnitParameterStringFromValue sv{};
+  AudioUnitParameterValue v = value;
+  sv.inParamID = id;
+  sv.inValue = &v;
+  sv.outString = nullptr;
+  size = sizeof sv;
+  if (AudioUnitGetProperty(au_, kAudioUnitProperty_ParameterStringFromValue, kAudioUnitScope_Global, id, &sv,
+                           &size) == noErr && sv.outString) {
+    std::string r = cf_to_string(sv.outString);
+    CFRelease(sv.outString);
+    return r;
+  }
+  return "";
 }
 
 float AuProcessor::get_param(uint32_t id) const {

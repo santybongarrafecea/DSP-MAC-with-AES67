@@ -83,7 +83,7 @@ bool Mixer::check(int strip, int slot, std::string& error) const {
     error = "canal inválido: " + std::to_string(strip + 1);
     return false;
   }
-  if (slot < -1 || slot >= kSlots) {
+  if (slot < -1 || slot >= kAllSlots) {
     error = "slot inválido: " + std::to_string(slot + 1);
     return false;
   }
@@ -121,7 +121,7 @@ void Mixer::publish() {
   auto* g = new Graph;
   g->strips.resize(model_.size());
   for (size_t i = 0; i < model_.size(); ++i) {
-    for (int j = 0; j < kSlots; ++j) {
+    for (int j = 0; j < kAllSlots; ++j) {
       g->strips[i].slots[size_t(j)].proc = model_[i].slots[size_t(j)].proc;
       g->strips[i].slots[size_t(j)].byp = model_[i].slots[size_t(j)].byp;
     }
@@ -153,6 +153,10 @@ bool Mixer::insert(int strip, int slot, const std::string& plugin_id, std::strin
     }
     entry = *it;
     factory = factory_;
+  }
+  if (slot == kPitchSlot && !is_pitch_plugin(entry)) {
+    error = entry.name + " no es un plugin de afinación (el slot de pitch acepta Auto-Tune, Waves Tune y similares)";
+    return false;
   }
   // Cargar un plugin puede tardar: se hace sin bloquear el resto del control.
   std::unique_ptr<host::Processor> p = factory(entry, ch, error);
@@ -197,6 +201,10 @@ bool Mixer::remove(int strip, int slot, std::string& error) {
 bool Mixer::move(int strip, int from, int to, std::string& error) {
   if (!check(strip, from, error) || !check(strip, to, error) || from < 0 || to < 0) return false;
   if (from == to) return true;
+  if ((from == kPitchSlot) != (to == kPitchSlot)) {
+    error = "el slot de pitch no se puede intercambiar con los demás";
+    return false;
+  }
   std::lock_guard<std::mutex> lk(mutex_);
   auto& slots = model_[size_t(strip)].slots;
   auto& ctl = ctl_[size_t(strip)].slots;
@@ -270,13 +278,13 @@ bool Mixer::set_stereo(int strip, bool stereo, std::string& error) {
     CatalogEntry entry;
     std::shared_ptr<host::Processor> proc;
   };
-  std::array<Old, kSlots> old;
+  std::array<Old, kAllSlots> old;
   ProcessorFactory factory;
   {
     std::lock_guard<std::mutex> lk(mutex_);
     auto& m = model_[size_t(strip)];
     if (m.channels == ch) return true;
-    for (int j = 0; j < kSlots; ++j) {
+    for (int j = 0; j < kAllSlots; ++j) {
       const auto& sl = m.slots[size_t(j)];
       if (!sl.proc) continue;
       const auto it = std::find_if(catalog_.begin(), catalog_.end(),
@@ -287,8 +295,8 @@ bool Mixer::set_stereo(int strip, bool stereo, std::string& error) {
     factory = factory_;
   }
   // Cargar los plugins nuevos fuera del lock; si alguno falla, el canal queda como estaba.
-  std::array<SlotModel, kSlots> fresh;
-  for (int j = 0; j < kSlots; ++j) {
+  std::array<SlotModel, kAllSlots> fresh;
+  for (int j = 0; j < kAllSlots; ++j) {
     const auto& o = old[size_t(j)];
     if (!o.proc) continue;
     std::string e;
@@ -309,7 +317,7 @@ bool Mixer::set_stereo(int strip, bool stereo, std::string& error) {
   }
   std::lock_guard<std::mutex> lk(mutex_);
   auto& m = model_[size_t(strip)];
-  for (int j = 0; j < kSlots; ++j) {
+  for (int j = 0; j < kAllSlots; ++j) {
     // Si mientras tanto cambiaron los slots, se respeta lo nuevo (vacío queda vacío).
     if (m.slots[size_t(j)].proc && m.slots[size_t(j)].proc == old[size_t(j)].proc) m.slots[size_t(j)] = fresh[size_t(j)];
     else if (m.slots[size_t(j)].proc) m.slots[size_t(j)] = SlotModel{};
@@ -415,7 +423,7 @@ std::vector<StripInfo> Mixer::info() const {
     o.bypass = ctl_[i].bypass;
     o.latency = strip_latency(m);
     o.comp = m.comp_samples;
-    for (int j = 0; j < kSlots; ++j) {
+    for (int j = 0; j < kAllSlots; ++j) {
       const auto& s = m.slots[size_t(j)];
       auto& so = o.slots[size_t(j)];
       so.used = bool(s.proc);
@@ -443,7 +451,7 @@ Meters Mixer::read_meters() {
     auto& c = ctl_[i];
     m.in_peak[i] = c.in_peak.exchange(0.0f);
     m.out_peak[i] = c.out_peak.exchange(0.0f);
-    for (int j = 0; j < kSlots; ++j) {
+    for (int j = 0; j < kAllSlots; ++j) {
       auto& s = c.slots[size_t(j)];
       const uint64_t ns = s.ns.load();
       const double inst = elapsed > 0 ? double(ns - s.last_ns) / elapsed : 0.0;
@@ -492,7 +500,8 @@ void Mixer::process(const float* const* in, int in_channels, float* const* out, 
     if (ch == 2) std::copy(buf, buf + frames, buf_r);
     float* io[2] = {buf, buf_r};
     const bool strip_byp = c.bypass.load(std::memory_order_relaxed);
-    for (int j = 0; j < kSlots; ++j) {
+    for (int k = 0; k < kAllSlots; ++k) {
+      const int j = k == 0 ? kPitchSlot : k - 1;  // primero la afinación, después los slots 1..8
       auto& sl = gs.slots[size_t(j)];
       if (!sl.proc) continue;
       if (strip_byp || c.slots[size_t(j)].bypass.load(std::memory_order_relaxed)) {

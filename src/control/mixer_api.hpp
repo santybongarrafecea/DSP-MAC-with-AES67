@@ -11,6 +11,9 @@
 //   catalog                                    -> {"type":"catalog", plugins:[...]}
 //   scene.save    {index, name?}
 //   scene.recall  {index}
+//   key.set       {letter:"C".."B", acc:""|"#"|"b", scale:"major"|"minor"|"chromatic"|...}
+//                 tonalidad global: se aplica a los plugins del slot de pitch (slot 8) de todos
+//                 los canales -> {"type":"key_result", results:[{strip, plugin, ok, detail}]}
 // Servidor -> clientes:
 //   {"type":"state", ...}   estado completo, al conectar y después de cada cambio
 //   {"type":"meters", ...}  ~20 veces por segundo
@@ -57,6 +60,9 @@ class MixerApi {
 
  private:
   util::Json strips_json() const;
+  util::Json key_json() const;
+  util::Json apply_key_to(int strip);  // {strip, plugin, ok, detail}; null si no hay plugin
+  util::Json apply_key_all();
 
   mixer::Mixer& mixer_;
   std::vector<std::string> input_labels_;
@@ -70,6 +76,9 @@ class MixerApi {
   };
   std::vector<Scene> scenes_;
   int current_scene_ = -1;
+  bool key_set_ = false;
+  std::string key_letter_ = "C", key_acc_, key_scale_ = "major";
+  util::Json key_results_ = util::Json::array();
   mutable std::mutex mutex_;  // comandos de a uno
 };
 

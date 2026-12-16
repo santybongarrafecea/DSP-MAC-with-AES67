@@ -15,6 +15,9 @@ struct CatalogEntry {
   std::string format;                 // "AU", "VST3" o vacío (propios)
 };
 
+// Plugins de afinación (Auto-Tune, Waves Tune, Melodyne...): los únicos que acepta el slot de pitch.
+bool is_pitch_plugin(const CatalogEntry& e);
+
 // Nombre para mostrar: saca el prefijo del fabricante ("Waves: ") y las marcas de
 // formato ("Mono", "Stereo", "(m)", "(s)", "M/S"...).
 std::string display_name(const std::string& au_name, std::string* maker = nullptr);
