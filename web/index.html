@@ -95,6 +95,7 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .viewer .vbar .t { flex: 1 1 auto; min-width: 0; font-weight: 700; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .viewer .vbar .x { min-height: 34px; padding: 0 14px; border: 1px solid var(--line); background: var(--dark); color: #fff; font-weight: 700; }
 .viewer .vbar .hint { font-size: 11px; color: #333; }
+.viewer .vbar .pbtn { min-height: 34px; padding: 0 14px; border: 1px solid var(--line); background: var(--btn); font-weight: 700; }
 .viewer .stage { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; overflow: auto; outline: none; }
 .viewer img { max-width: 100%; max-height: 100%; touch-action: none; user-select: none; -webkit-user-drag: none; cursor: default; background: #222; }
 .viewer .wait { color: #ddd; font-size: 13px; }
@@ -212,7 +213,11 @@ function connect() {
     else if (m.type === 'status') updateStatus(m);
     else if (m.type === 'params') showParams(m);
     else if (m.type === 'param') updateParam(m);
-    else if (m.type === 'error') { toast(m.message); clearBusy(); }
+    else if (m.type === 'error') {
+      toast(m.message); clearBusy();
+      // Si la interfaz no se pudo abrir (todavía sin imagen), mostrar los parámetros.
+      if (viewer && viewer.img.hidden && !/Grabación de pantalla/.test(m.message)) { const v = viewer; v.close(); openParams(v.strip, v.slot); }
+    }
     else if (m.type === 'audio_devices') showAudio(m);
     else if (m.type === 'restarting') { closeAll(); toast('Reiniciando el audio con la configuración nueva…'); if (m.http_port && String(m.http_port) !== (location.port || '80')) setTimeout(() => { location.port = String(m.http_port); }, 2500); }
   };
@@ -290,14 +295,14 @@ function render() {
         b.className = 'slot' + (off ? ' off' : '');
         b.innerHTML = '<span class="nm"></span><span class="ld"></span>';
         b.querySelector('.nm').textContent = p.name;
-        b.title = p.name + ' · tocá para ver sus parámetros' + (p.latency ? ' · latencia ' + (p.latency / state.sample_rate * 1000).toFixed(2) + ' ms' : '');
+        b.title = p.name + (p.gui && state.info && state.info.editor ? ' · tocá para abrir su interfaz' : ' · tocá para ver sus parámetros') + (p.latency ? ' · latencia ' + (p.latency / state.sample_rate * 1000).toFixed(2) + ' ms' : '');
         e.loads[j] = { node: b.querySelector('.ld'), lat: p.latency, off };
         let timer = null, long = false;
         const openMenu = (x, y) => { long = true; slotMenu(i, j, x, y); };
         b.onpointerdown = (ev) => { long = false; timer = setTimeout(() => openMenu(ev.clientX, ev.clientY), 550); };
         b.onpointerup = b.onpointerleave = () => clearTimeout(timer);
         b.oncontextmenu = (ev) => { ev.preventDefault(); clearTimeout(timer); openMenu(ev.clientX, ev.clientY); };
-        b.onclick = () => { if (!long) openParams(i, j); };
+        b.onclick = () => { if (!long) openPlugin(i, j); };
         wrap.appendChild(pw); wrap.appendChild(b);
         c.appendChild(wrap); place(c, i, row);
         return;
@@ -699,11 +704,18 @@ const MAC_CHARS = { Enter: '\r', NumpadEnter: '\r', Tab: '\t', Backspace: '\x7f'
   ArrowUp: '\uF700', ArrowDown: '\uF701', ArrowLeft: '\uF702', ArrowRight: '\uF703', Delete: '\uF728',
   Home: '\uF729', End: '\uF72B', PageUp: '\uF72C', PageDown: '\uF72D' };
 
+// Tocar un plugin: su interfaz propia si la tiene (y el programa corre con ventanas); si no,
+// el panel de parámetros. Desde cada uno se puede pasar al otro.
+function openPlugin(i, j) {
+  const p = state.strips[i].slots[j];
+  if (p && p.gui && state.info && state.info.editor) openViewer(i, j); else openParams(i, j);
+}
+
 function openViewer(i, j) {
   closeAll();
   const p = state.strips[i].slots[j];
   const ov = document.createElement('div'); ov.className = 'viewer';
-  ov.innerHTML = '<div class="vbar"><span class="t"></span><span class="hint">Shift+Esc o tocá afuera para cerrar</span><button class="x" aria-label="Cerrar la interfaz del plugin">✕ Cerrar</button></div>' +
+  ov.innerHTML = '<div class="vbar"><span class="t"></span><span class="hint">Shift+Esc o tocá afuera para cerrar</span><button class="pbtn">Parámetros</button><button class="x" aria-label="Cerrar la interfaz del plugin">✕ Cerrar</button></div>' +
     '<div class="stage" tabindex="0"><span class="wait">Abriendo la interfaz del plugin en la Mac…</span><img alt="" hidden></div>';
   ov.querySelector('.t').textContent = (p ? p.name : '') + ' · ' + state.strips[i].name;
   document.body.appendChild(ov);
@@ -717,6 +729,7 @@ function openViewer(i, j) {
     viewer = null; ov.remove();
   };
   ov.querySelector('.vbar .x').onclick = close;
+  ov.querySelector('.vbar .pbtn').onclick = () => { close(); openParams(i, j); };
   // Tocar el fondo (fuera de la imagen del plugin) también cierra.
   stage.addEventListener('pointerdown', (ev) => { if (ev.target === stage) close(); });
   viewer.close = close;

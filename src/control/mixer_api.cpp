@@ -50,7 +50,12 @@ Json MixerApi::strips_json() const {
       so["name"] = sl.name;
       so["bypass"] = sl.bypass;
       so["latency"] = sl.latency;
-      so["editor"] = host::is_editor_open(mixer_.processor(int(i), int(&sl - &s.slots[0])).get());
+      {
+        const auto proc = mixer_.processor(int(i), int(&sl - &s.slots[0]));
+        so["editor"] = host::is_editor_open(proc.get());
+        // Tiene interfaz propia (AU o VST3): tocarlo abre esa interfaz en lugar del panel genérico.
+        so["gui"] = proc && proc->native_kind() != host::NativeKind::None;
+      }
       slots.push_back(so);
     }
     o["slots"] = slots;
