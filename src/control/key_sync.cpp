@@ -50,10 +50,12 @@ std::string squash(const std::string& s) {
   return o;
 }
 
-bool text_is_root(const std::string& text, int root) {
+// spelling: 1 = solo como sostenido/natural, 2 = solo como bemol, 0 = cualquiera de los dos.
+bool text_is_root(const std::string& text, int root, int spelling) {
   const auto t = norm(text);
   for (const auto& tok : tokens(t)) {
-    if (tok == kSharp[root] || tok == kFlat[root]) return true;
+    if (spelling != 2 && tok == kSharp[root]) return true;
+    if (spelling != 1 && tok == kFlat[root]) return true;
   }
   return false;
 }
@@ -124,7 +126,11 @@ KeyMatch match_key(const host::Processor& p, const Key& k) {
   KeyMatch m;
   for (const auto& pi : p.params()) {
     if (!m.key_param && is_key_param(pi.name)) {
-      if (auto v = find_value(p, pi, [&](const std::string& t) { return text_is_root(t, k.root); })) {
+      // Primero con la escritura elegida (Db se queda Db si el plugin tiene "Db"); si el plugin
+      // solo tiene la otra (C#), se usa esa, que suena igual.
+      auto v = find_value(p, pi, [&](const std::string& t) { return text_is_root(t, k.root, k.prefer_flat ? 2 : 1); });
+      if (!v) v = find_value(p, pi, [&](const std::string& t) { return text_is_root(t, k.root, 0); });
+      if (v) {
         m.key_param = pi.id;
         m.key_value = v;
         m.key_param_name = pi.name;

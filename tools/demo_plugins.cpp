@@ -70,7 +70,7 @@ class DemoTune : public host::Processor {
   bool prepare(double, uint32_t, int, std::string&) override { return true; }
   void process(float* const*, int, uint32_t) override {}
   std::vector<host::ParamInfo> params() const override {
-    return {{0, "Key", 0, 11, 0, ""}, {1, "Scale", 0, 4, 0, ""}, {2, "Retune Speed", 0, 400, 20, "ms"}};
+    return {{0, "Key", 0, 16, 0, ""}, {1, "Scale", 0, 4, 0, ""}, {2, "Retune Speed", 0, 400, 20, "ms"}};
   }
   bool set_param(uint32_t id, float v) override {
     if (id >= vals_.size()) return false;
@@ -79,10 +79,12 @@ class DemoTune : public host::Processor {
   }
   float get_param(uint32_t id) const override { return id < vals_.size() ? vals_[id].load() : 0.0f; }
   std::string param_text(uint32_t id, float v) const override {
-    static const char* keys[12] = {"C", "C#/Db", "D", "D#/Eb", "E", "F", "F#/Gb", "G", "G#/Ab", "A", "A#/Bb", "B"};
+    // Como varios afinadores reales: sostenidos y bemoles por separado.
+    static const char* keys[17] = {"C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#",
+                                   "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B"};
     static const char* scales[5] = {"Major", "Minor", "Chromatic", "Harmonic Minor", "Melodic Minor"};
     const int i = int(std::lround(v));
-    if (id == 0 && i >= 0 && i < 12) return keys[i];
+    if (id == 0 && i >= 0 && i < 17) return keys[i];
     if (id == 1 && i >= 0 && i < 5) return scales[i];
     if (id == 2) return std::to_string(i) + " ms";
     return "";

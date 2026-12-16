@@ -435,7 +435,36 @@ void test_server() {
 
 }  // namespace
 
+// Afinador con sostenidos y bemoles por separado: se respeta la escritura elegida.
+class SpelledTune : public host::Processor {
+ public:
+  std::string name() const override { return "Spelled"; }
+  bool prepare(double, uint32_t, int, std::string&) override { return true; }
+  void process(float* const*, int, uint32_t) override {}
+  std::vector<host::ParamInfo> params() const override {
+    host::ParamInfo a;
+    a.id = 0, a.name = "Key", a.min = 0, a.max = 4;
+    return {a};
+  }
+  std::string param_text(uint32_t, float v) const override {
+    static const char* k[5] = {"C", "C#", "Db", "D", "Eb"};
+    return k[std::lround(v)];
+  }
+};
+
 void test_key() {
+  {
+    SpelledTune t;
+    control::Key k;
+    k.root = 1;
+    k.prefer_flat = true;
+    CHECK(control::match_key(t, k).key_value == 2.0f);   // Db
+    k.prefer_flat = false;
+    CHECK(control::match_key(t, k).key_value == 1.0f);   // C#
+    k.root = 3;
+    k.prefer_flat = false;
+    CHECK(control::match_key(t, k).key_value == 4.0f);   // D# no existe: Eb
+  }
   // Nombres de notas.
   CHECK(control::root_from("C", "#") == 1);
   CHECK(control::root_from("D", "b") == 1);
@@ -475,6 +504,7 @@ void test_key() {
   CHECK(std::lround(m.processor(3, mixer::kPitchSlot)->get_param(2) * 11) == 3);
   const auto snap = api.snapshot();
   CHECK(snap.get("key").get("letter").as_string() == "E");
+  CHECK(snap.get("key").get("acc").as_string() == "b");
   CHECK(api.state_message().find("\"pitch_slot\":8") != std::string::npos);
 }
 
