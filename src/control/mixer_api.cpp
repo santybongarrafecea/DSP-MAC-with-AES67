@@ -1,4 +1,8 @@
 #include "control/mixer_api.hpp"
+
+#include <sys/resource.h>
+
+#include <chrono>
 #include "control/key_sync.hpp"
 
 #include <cmath>
@@ -118,6 +122,23 @@ std::string MixerApi::state_message() const {
   return j.dump();
 }
 
+// CPU de todo el proceso (todos los hilos) desde la lectura anterior, en núcleos (1.0 = un núcleo entero).
+double MixerApi::process_cpu() {
+  struct rusage ru {};
+  if (getrusage(RUSAGE_SELF, &ru) != 0) return 0;
+  const double cpu = double(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) +
+                     double(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e6;
+  const auto now = std::chrono::steady_clock::now();
+  double out = 0;
+  if (cpu_last_wall_.time_since_epoch().count() != 0) {
+    const double wall = std::chrono::duration<double>(now - cpu_last_wall_).count();
+    if (wall > 0) out = (cpu - cpu_last_) / wall;
+  }
+  cpu_last_ = cpu;
+  cpu_last_wall_ = now;
+  return out;
+}
+
 std::string MixerApi::meters_message() {
   const auto m = mixer_.read_meters();
   Json j = Json::object();
@@ -134,6 +155,12 @@ std::string MixerApi::meters_message() {
   j["out"] = out;
   j["load"] = load;
   j["total_load"] = std::round(double(m.total_load) * 10000.0) / 10000.0;
+  // Uso del motor: tiempo de proceso sobre el tiempo de cada buffer (promedio y peor bloque),
+  // buffers que tardaron más que su duración (cortes) y CPU de todo el proceso.
+  j["engine"] = std::round(double(m.engine_load) * 1000.0) / 1000.0;
+  j["engine_peak"] = std::round(double(m.engine_peak) * 1000.0) / 1000.0;
+  j["overruns"] = double(m.overruns);
+  j["process_cpu"] = std::round(process_cpu() * 1000.0) / 1000.0;
   return j.dump();
 }
 
@@ -679,6 +706,14 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     return j.dump();
   } else if (cmd == "slot.remove") {
     ok = mixer_.remove(strip, slot, err);
+  } else if (cmd == "strip.clear") {
+    // Quita todos los plugins del canal (también el de afinación) y lo vuelve a mono.
+    const auto info = mixer_.info();
+    if (strip < 0 || size_t(strip) >= info.size()) return error_msg("canal inválido");
+    ok = true;
+    for (int j = 0; j < mixer::kAllSlots && ok; ++j)
+      if (info[size_t(strip)].slots[size_t(j)].used) ok = mixer_.remove(strip, j, err);
+    if (ok) ok = mixer_.set_stereo_from(strip, -1, err);
   } else if (cmd == "slot.move" || cmd == "slot.copy") {
     const int from = cmd == "slot.copy" ? slot : m.get("from").as_int(-1);
     const int to = cmd == "slot.copy" ? m.get("to_slot").as_int(-1) : m.get("to").as_int(-1);

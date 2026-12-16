@@ -217,7 +217,7 @@ body.phone[data-page=canal] .slot, body.phone[data-page=canal] .tbtn, body.phone
   <div class="chips">
     <span class="chip" id="chip-rate">–</span>
     <span class="chip" id="chip-io">–</span>
-    <span class="chip" id="chip-dsp" title="Uso total de DSP">DSP –</span>
+    <span class="chip" id="chip-dsp" title="Uso del DSP">CPU –</span>
     <span class="chip" id="chip-ptp">PTP –</span>
     <button class="hbtn" id="audio-btn" title="Elegir placa o red AES67, buffer y MIDI">Audio y MIDI</button>
   </div>
@@ -549,9 +549,27 @@ function updateMeters(m) {
     e.total.title = 'Uso total del canal: ' + (sum * 100).toFixed(1) + '% de un núcleo · latencia ' + tl + ' muestras (' +
       (tl / state.sample_rate * 1000).toFixed(2) + ' ms)' + (e.comp ? ': ' + (e.lat || 0) + ' de plugins + ' + e.comp + ' del grupo de delay' : '');
   });
+  updateCpu(m, dspTotal);
+}
+
+// Uso del motor: % del tiempo de cada buffer que se usa para procesar. Arriba de 100% el buffer
+// no llega a tiempo y se corta el audio.
+let cpuOverruns = null, cpuToastAt = 0, cpuSmooth = 0;
+function updateCpu(m, plugins) {
   const chip = document.getElementById('chip-dsp');
-  chip.textContent = 'DSP';
-  chip.style.background = lv(level(dspTotal, [0.25, 0.5, 0.75]));
+  if (m.engine === undefined) { chip.textContent = 'DSP'; chip.style.background = lv(level(plugins, [0.25, 0.5, 0.75])); return; }
+  cpuSmooth = 0.7 * cpuSmooth + 0.3 * m.engine;
+  const peak = m.engine_peak || 0;
+  chip.textContent = 'CPU ' + Math.round(cpuSmooth * 100) + '%';
+  chip.style.background = lv(Math.max(level(cpuSmooth, [0.3, 0.5, 0.7]), level(peak, [0.6, 0.8, 0.95])));
+  chip.title = 'Uso del DSP: ' + (cpuSmooth * 100).toFixed(1) + '% del tiempo de cada buffer (peor buffer reciente ' +
+    (peak * 100).toFixed(0) + '%)\nPlugins: ' + (plugins * 100).toFixed(1) + '% de un núcleo\nCPU de todo el programa: ' +
+    ((m.process_cpu || 0) * 100).toFixed(0) + '% de un núcleo\nCortes de audio desde que arrancó: ' + (m.overruns || 0);
+  if (cpuOverruns !== null && m.overruns > cpuOverruns && Date.now() - cpuToastAt > 5000) {
+    cpuToastAt = Date.now();
+    toast('Corte de audio: el DSP no llegó a tiempo (' + m.overruns + ' en total). Subí el buffer o sacá algún plugin pesado.');
+  }
+  if (m.overruns !== undefined) cpuOverruns = m.overruns;
 }
 
 function updateStatus(m) {
@@ -594,6 +612,9 @@ function stripMenu(i, x, y) {
   if (stripClip && stripClip.strip !== i) item('Pegar "' + stripClip.name + '" acá', () => {
     if (state.strips[i].slots.some((p) => p) && !confirm('Se reemplazan los plugins de ' + state.strips[i].name + ' por los de ' + stripClip.name + '. ¿Seguir?')) return;
     send({ cmd: 'strip.paste', strip: i });
+  });
+  if (state.strips[i].slots.some((p) => p)) item('Borrar todos los plugins', () => {
+    if (confirm('¿Borrar todos los plugins de ' + state.strips[i].name + '? Se pierden sus ajustes (si están guardados en una escena o un show, ahí siguen).')) send({ cmd: 'strip.clear', strip: i });
   });
   item('Renombrar', () => { const n = document.querySelectorAll('.name')[i]; if (n) rename(n, i, state.strips[i].name); });
   document.body.appendChild(menu);

@@ -55,6 +55,9 @@ struct Meters {
   std::vector<float> in_peak, out_peak;           // lineal, pico desde la lectura anterior
   std::vector<std::array<float, kAllSlots>> load;    // fracción del tiempo real por slot
   float total_load = 0;
+  float engine_load = 0;   // tiempo de proceso / tiempo real, promedio desde la lectura anterior
+  float engine_peak = 0;   // el peor buffer desde la lectura anterior
+  uint64_t overruns = 0;   // buffers que tardaron más que su duración (total desde el arranque)
 };
 
 // Crea un procesador a partir de un id del catálogo.
@@ -176,6 +179,9 @@ class Mixer {
   ProcessorFactory factory_;
 
   std::atomic<Graph*> graph_{nullptr};
+  std::atomic<uint64_t> engine_ns_{0}, overruns_{0};
+  std::atomic<float> engine_peak_{0};
+  uint64_t engine_last_ns_ = 0;
   std::atomic<Graph*> in_use_{nullptr};
   std::vector<std::vector<float>> scratch_;
   std::chrono::steady_clock::time_point last_meter_;

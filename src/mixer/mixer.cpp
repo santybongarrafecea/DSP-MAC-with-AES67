@@ -568,11 +568,17 @@ Meters Mixer::read_meters() {
       m.total_load += s.load;
     }
   }
+  const uint64_t ens = engine_ns_.load();
+  m.engine_load = elapsed > 0 ? float(double(ens - engine_last_ns_) / elapsed) : 0.0f;
+  engine_last_ns_ = ens;
+  m.engine_peak = engine_peak_.exchange(0.0f);
+  m.overruns = overruns_.load();
   return m;
 }
 
 void Mixer::process(const float* const* in, int in_channels, float* const* out, int out_channels,
                     uint32_t frames) {
+  const auto t_start = std::chrono::steady_clock::now();
   Graph* g;
   do {
     g = graph_.load();
@@ -651,6 +657,11 @@ void Mixer::process(const float* const* in, int in_channels, float* const* out, 
     if (opk > c.out_peak.load(std::memory_order_relaxed)) c.out_peak.store(opk, std::memory_order_relaxed);
   }
   in_use_.store(nullptr);
+  const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_start).count();
+  engine_ns_.fetch_add(uint64_t(ns), std::memory_order_relaxed);
+  const float ratio = frames ? float(ns / (double(frames) / rate_ * 1e9)) : 0.0f;
+  if (ratio > engine_peak_.load(std::memory_order_relaxed)) engine_peak_.store(ratio, std::memory_order_relaxed);
+  if (ratio > 1.0f) overruns_.fetch_add(1, std::memory_order_relaxed);
 }
 
 }  // namespace dspaes::mixer

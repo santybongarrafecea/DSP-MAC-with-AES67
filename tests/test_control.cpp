@@ -699,6 +699,18 @@ void test_copy() {
   CHECK(i2.stereo_from == 1 && i2.group == 2 && i2.slots[1].used && !i2.slots[4].used);
   c = std::dynamic_pointer_cast<StateProc>(m.processor(2, 1));
   CHECK(c && c->hidden == "ajuste-1");
+
+  // Borrar todos los plugins de un canal: queda vacío y en mono.
+  CHECK(api.handle(R"({"cmd":"strip.clear","strip":2})", changed).empty());
+  const auto i3 = m.info()[2];
+  bool any = false;
+  for (const auto& sl : i3.slots) any = any || sl.used;
+  CHECK(!any && i3.stereo_from == -1 && i3.name == "Coro");
+
+  // El medidor informa el uso del motor y los cortes.
+  const std::string mm = api.meters_message();
+  CHECK(mm.find("\"engine\"") != std::string::npos && mm.find("\"overruns\"") != std::string::npos &&
+        mm.find("\"process_cpu\"") != std::string::npos);
 }
 
 void test_shows() {

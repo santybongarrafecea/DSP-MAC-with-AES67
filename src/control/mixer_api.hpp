@@ -33,6 +33,7 @@
 // Los índices (strip, slot, input) empiezan en 0.
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -72,6 +73,7 @@ class MixerApi {
 
   std::string state_message() const;
   std::string meters_message();
+  double process_cpu();
   std::string catalog_message() const;
 
   util::Json snapshot() const;  // configuración guardable (sin meters), con el estado de cada plugin
@@ -123,6 +125,8 @@ class MixerApi {
   std::string key_letter_ = "C", key_acc_, key_scale_ = "major";
   util::Json key_results_ = util::Json::array();
   mutable std::mutex mutex_;  // comandos de a uno
+  double cpu_last_ = 0;
+  std::chrono::steady_clock::time_point cpu_last_wall_{};
 };
 
 }  // namespace dspaes::control
