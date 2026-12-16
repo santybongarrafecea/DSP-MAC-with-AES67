@@ -103,6 +103,39 @@ namespace {
 int slot_channels(int from, int slot) { return from >= 0 && slot != kPitchSlot && slot >= from ? 2 : 1; }
 int slot_mode(int from, int slot) { return from >= 0 && slot == from ? 3 : slot_channels(from, slot); }
 
+// Plugin que no acepta trabajar en mono (por ejemplo ValhallaVintageVerb, solo estéreo) en un
+// lugar mono: se lo corre con 1 entrada y 2 salidas (o 2 y 2, con la entrada duplicada) y se
+// vuelve a mono sumando L y R a la mitad.
+class MonoFold : public host::Processor {
+ public:
+  MonoFold(std::unique_ptr<host::Processor> inner, bool dup_input, uint32_t max_frames)
+      : inner_(std::move(inner)), dup_(dup_input), r_(std::max<uint32_t>(max_frames, 4096), 0.0f) {}
+  std::string name() const override { return inner_->name(); }
+  bool prepare(double, uint32_t, int, std::string&) override { return true; }  // ya preparado
+  void process(float* const* io, int, uint32_t n) override {
+    if (n > r_.size()) return;
+    float* l = io[0];
+    if (dup_) std::copy(l, l + n, r_.data());
+    float* both[2] = {l, r_.data()};
+    inner_->process(both, 2, n);
+    for (uint32_t i = 0; i < n; ++i) l[i] = 0.5f * (l[i] + r_[i]);
+  }
+  uint32_t latency_samples() const override { return inner_->latency_samples(); }
+  std::vector<host::ParamInfo> params() const override { return inner_->params(); }
+  bool set_param(uint32_t id, float v) override { return inner_->set_param(id, v); }
+  float get_param(uint32_t id) const override { return inner_->get_param(id); }
+  std::string param_text(uint32_t id, float v) const override { return inner_->param_text(id, v); }
+  bool get_state(std::string& b) const override { return inner_->get_state(b); }
+  bool set_state(const std::string& b) override { return inner_->set_state(b); }
+  host::NativeKind native_kind() const override { return inner_->native_kind(); }
+  void* native_handle() const override { return inner_->native_handle(); }
+
+ private:
+  std::unique_ptr<host::Processor> inner_;
+  bool dup_;
+  std::vector<float> r_;
+};
+
 // Crea y prepara el plugin para su lugar. En el punto de conversión se prueba primero su
 // versión Mono/Stereo (1 entrada, 2 salidas); si no tiene, la estéreo (con la entrada duplicada).
 std::unique_ptr<host::Processor> load_for_mode(const ProcessorFactory& factory, const CatalogEntry& entry, int mode,
@@ -115,8 +148,19 @@ std::unique_ptr<host::Processor> load_for_mode(const ProcessorFactory& factory, 
   const int ch = mode == 1 ? 1 : 2;
   auto p = factory(entry, ch, error);
   if (!p) return nullptr;
-  if (!p->prepare(rate, frames, ch, error)) return nullptr;
-  return p;
+  if (p->prepare(rate, frames, ch, error)) return p;
+  if (mode != 1) return nullptr;
+  // No acepta mono: se prueba como Mono/Stereo y después como estéreo, sumando a mono.
+  std::string e;
+  if (auto q = factory(entry, kMonoToStereo, e); q && q->prepare_io(rate, frames, 1, 2, e)) {
+    error.clear();
+    return std::make_unique<MonoFold>(std::move(q), true, frames);
+  }
+  if (auto q = factory(entry, 2, e); q && q->prepare(rate, frames, 2, e)) {
+    error.clear();
+    return std::make_unique<MonoFold>(std::move(q), true, frames);
+  }
+  return nullptr;
 }
 }  // namespace
 

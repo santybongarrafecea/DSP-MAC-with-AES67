@@ -227,6 +227,34 @@ class MonoStereo : public host::Processor {
   bool io_ = false;
 };
 
+// Plugin que solo acepta estéreo (como ValhallaVintageVerb): L = entrada, R = 0.
+class StereoOnly : public host::Processor {
+ public:
+  std::string name() const override { return "SO"; }
+  bool prepare(double, uint32_t, int ch, std::string& e) override {
+    if (ch != 2) { e = "no acepta 1 canal"; return false; }
+    return true;
+  }
+  void process(float* const* io, int ch, uint32_t n) override {
+    if (ch == 2) for (uint32_t i = 0; i < n; ++i) io[1][i] = 0;
+  }
+  uint32_t latency_samples() const override { return 7; }
+};
+
+void test_stereo_only_in_mono() {
+  mixer::Mixer m(1, 1, 48000, 48);
+  m.set_factory([](const mixer::CatalogEntry&, int, std::string&) -> std::unique_ptr<host::Processor> {
+    return std::make_unique<StereoOnly>();
+  });
+  m.set_catalog({{"x:so", "SO", "T", {}, ""}});
+  std::string err;
+  CHECK(m.insert(0, 0, "x:so", err));
+  CHECK(m.info()[0].slots[0].latency == 7);
+  CHECK(m.set_output(0, 0, err));
+  const auto out = run_block(m, 1, 1, 0, 0.5f, 0);
+  CHECK(std::fabs(out[0] - 0.25f) < 1e-6f);  // (L + R) / 2
+}
+
 void test_mono_stereo() {
   mixer::Mixer m(2, 2, 48000, 48);
   setup(m);
@@ -726,6 +754,7 @@ int main() {
   test_display_names();
   test_mixer();
   test_mono_stereo();
+  test_stereo_only_in_mono();
   test_api();
   test_key();
   test_shows();
