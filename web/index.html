@@ -91,8 +91,10 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .dialog.audio .btns button { min-height: 36px; padding: 0 14px; border: 1px solid var(--line); background: var(--btn); }
 .dialog.audio .btns button.primary { background: var(--dark); color: #fff; }
 .viewer { position: fixed; inset: 0; z-index: 15; background: rgba(40,40,40,.92); display: flex; flex-direction: column; }
-.viewer .bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
-.viewer .bar .t { flex: 1 1 auto; font-weight: 700; }
+.viewer .vbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+.viewer .vbar .t { flex: 1 1 auto; min-width: 0; font-weight: 700; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer .vbar .x { min-height: 34px; padding: 0 14px; border: 1px solid var(--line); background: var(--dark); color: #fff; font-weight: 700; }
+.viewer .vbar .hint { font-size: 11px; color: #333; }
 .viewer .stage { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; overflow: auto; outline: none; }
 .viewer img { max-width: 100%; max-height: 100%; touch-action: none; user-select: none; -webkit-user-drag: none; cursor: default; background: #222; }
 .viewer .wait { color: #ddd; font-size: 13px; }
@@ -701,7 +703,7 @@ function openViewer(i, j) {
   closeAll();
   const p = state.strips[i].slots[j];
   const ov = document.createElement('div'); ov.className = 'viewer';
-  ov.innerHTML = '<div class="bar"><span class="t"></span><button class="hbtn">Cerrar</button></div>' +
+  ov.innerHTML = '<div class="vbar"><span class="t"></span><span class="hint">Shift+Esc o tocá afuera para cerrar</span><button class="x" aria-label="Cerrar la interfaz del plugin">✕ Cerrar</button></div>' +
     '<div class="stage" tabindex="0"><span class="wait">Abriendo la interfaz del plugin en la Mac…</span><img alt="" hidden></div>';
   ov.querySelector('.t').textContent = (p ? p.name : '') + ' · ' + state.strips[i].name;
   document.body.appendChild(ov);
@@ -714,7 +716,10 @@ function openViewer(i, j) {
     if (viewer && viewer.url) URL.revokeObjectURL(viewer.url);
     viewer = null; ov.remove();
   };
-  ov.querySelector('.bar button').onclick = close;
+  ov.querySelector('.vbar .x').onclick = close;
+  // Tocar el fondo (fuera de la imagen del plugin) también cierra.
+  stage.addEventListener('pointerdown', (ev) => { if (ev.target === stage) close(); });
+  viewer.close = close;
   send({ cmd: 'editor.view', strip: i, slot: j, on: true, fps: 15, max_width: Math.min(1600, Math.round(innerWidth * devicePixelRatio)) });
 
   const pos = (ev) => {
@@ -772,7 +777,12 @@ function onFrame(buf) {
   }
 }
 
-document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !viewer) closeAll(); });
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape') return;
+  // Con el visor abierto, Esc dentro del plugin se le manda al plugin; fuera de él, cierra.
+  if (viewer) { if (!ev.target.closest || !ev.target.closest('.stage')) viewer.close(); }
+  else closeAll();
+});
 connect();
 </script>
 </body>
