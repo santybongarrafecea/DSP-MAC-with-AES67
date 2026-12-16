@@ -543,7 +543,7 @@ function pickPlugin(i, j, btn) {
     const q = search.value.toLowerCase();
     list.innerHTML = '';
     let maker = null;
-    catalog.filter((p) => (!pitchOnly || p.pitch) && (!q || p.name.toLowerCase().includes(q) || p.maker.toLowerCase().includes(q))).forEach((p) => {
+    catalog.filter((p) => !p.hidden && (!pitchOnly || p.pitch) && (!q || p.name.toLowerCase().includes(q) || p.maker.toLowerCase().includes(q))).forEach((p) => {
       if (p.maker !== maker) { maker = p.maker; const h = document.createElement('div'); h.className = 'maker'; h.textContent = maker || 'Otros'; list.appendChild(h); }
       const b = document.createElement('button'); b.className = 'item'; b.textContent = p.name;
       if (p.format) { const f = document.createElement('span'); f.className = 'fmt'; f.textContent = p.format; b.appendChild(f); }

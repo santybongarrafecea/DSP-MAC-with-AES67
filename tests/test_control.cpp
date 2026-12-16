@@ -195,6 +195,64 @@ void test_display_names() {
       CHECK(mixer::pick_variant(e, 2) == "Waves: CLA-76 Stereo");
     }
   }
+  // Reverb con tres versiones: "Mono/Stereo" no se confunde con la mono ni con la estéreo.
+  const auto rv = mixer::build_catalog({"Waves: H-Reverb Mono/Stereo", "Waves: H-Reverb Stereo", "Waves: H-Reverb Mono"});
+  CHECK(rv.size() == 1);
+  CHECK(mixer::pick_variant(rv[0], 1) == "Waves: H-Reverb Mono");
+  CHECK(mixer::pick_variant(rv[0], 2) == "Waves: H-Reverb Stereo");
+  CHECK(mixer::pick_variant(rv[0], mixer::kMonoToStereo) == "Waves: H-Reverb Mono/Stereo");
+  const auto rv2 = mixer::build_catalog({"Waves: RVerb Mono/Stereo", "Waves: RVerb Stereo"});
+  CHECK(mixer::pick_variant(rv2[0], 2) == "Waves: RVerb Stereo");
+  CHECK(mixer::pick_variant(rv2[0], mixer::kMonoToStereo) == "Waves: RVerb Mono/Stereo");
+  const auto l2 = mixer::build_catalog({"Waves: L2 Stereo"});
+  CHECK(mixer::pick_variant(l2[0], mixer::kMonoToStereo) == "Waves: L2 Stereo");
+}
+
+// Plugin "Mono/Stereo": 1 entrada y 2 salidas (L = entrada, R = entrada invertida).
+class MonoStereo : public host::Processor {
+ public:
+  std::string name() const override { return "MS"; }
+  bool prepare(double, uint32_t, int ch, std::string& e) override {
+    if (ch != 2) { e = "solo estéreo"; return false; }
+    return true;
+  }
+  bool prepare_io(double, uint32_t, int in, int out, std::string&) override {
+    io_ = in == 1 && out == 2;
+    return true;
+  }
+  void process(float* const* io, int ch, uint32_t n) override {
+    if (io_ && ch == 2)
+      for (uint32_t i = 0; i < n; ++i) io[1][i] = -io[0][i];
+  }
+  bool io_ = false;
+};
+
+void test_mono_stereo() {
+  mixer::Mixer m(2, 2, 48000, 48);
+  setup(m);
+  std::vector<int> asked;
+  m.set_factory([&](const mixer::CatalogEntry& e, int ch, std::string& err) -> std::unique_ptr<host::Processor> {
+    asked.push_back(ch);
+    if (e.id == "x:ms") return std::make_unique<MonoStereo>();
+    if (e.id == "x:double") return std::make_unique<FakeProc>(2.0f, 0);
+    err = "no";
+    return nullptr;
+  });
+  m.set_catalog({{"x:ms", "MS", "T", {}, ""}, {"x:double", "Double", "T", {}, ""}});
+  std::string err;
+  CHECK(m.set_stereo_from(0, 1, err));
+  CHECK(m.insert(0, 1, "x:ms", err));
+  CHECK(!asked.empty() && asked.back() == mixer::kMonoToStereo);
+  auto ms = std::dynamic_pointer_cast<MonoStereo>(m.processor(0, 1));
+  CHECK(ms && ms->io_);
+  CHECK(m.set_output(0, 0, err) && m.set_output_r(0, 1, err));
+  auto out = run_block(m, 2, 2, 0, 0.5f, 1);
+  CHECK(std::fabs(out[0] + 0.5f) < 1e-6f);  // R viene del plugin (invertida), no de la copia
+  // Si el punto de conversión pasa a otro slot, el plugin se recarga en estéreo común.
+  CHECK(m.insert(0, 0, "x:double", err));
+  CHECK(m.set_stereo_from(0, 0, err));
+  ms = std::dynamic_pointer_cast<MonoStereo>(m.processor(0, 1));
+  CHECK(ms && !ms->io_);
 }
 
 void test_mixer() {
@@ -667,6 +725,7 @@ int main() {
   test_ws_key();
   test_display_names();
   test_mixer();
+  test_mono_stereo();
   test_api();
   test_key();
   test_shows();

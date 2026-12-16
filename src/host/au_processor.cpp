@@ -89,9 +89,10 @@ AuProcessor::~AuProcessor() {
   }
 }
 
-bool AuProcessor::prepare(double sample_rate, uint32_t max_frames, int channels,
-                          std::string& error) {
+bool AuProcessor::prepare_io(double sample_rate, uint32_t max_frames, int in_ch, int channels,
+                             std::string& error) {
   channels_ = channels;
+  in_ch_ = in_ch;
   rate_ = sample_rate;
 
   AudioStreamBasicDescription f{};
@@ -101,14 +102,14 @@ bool AuProcessor::prepare(double sample_rate, uint32_t max_frames, int channels,
   f.mBytesPerPacket = 4;
   f.mFramesPerPacket = 1;
   f.mBytesPerFrame = 4;
-  f.mChannelsPerFrame = UInt32(channels);
   f.mBitsPerChannel = 32;
   for (AudioUnitScope scope : {kAudioUnitScope_Input, kAudioUnitScope_Output}) {
+    f.mChannelsPerFrame = UInt32(scope == kAudioUnitScope_Input ? in_ch : channels);
     const OSStatus st = AudioUnitSetProperty(au_, kAudioUnitProperty_StreamFormat, scope, 0, &f,
                                              sizeof f);
     if (st != noErr) {
-      error = "\"" + name_ + "\" no acepta " + std::to_string(channels) +
-              " canal(es) (¿versión Mono/Stereo equivocada?), error " + std::to_string(st);
+      error = "\"" + name_ + "\" no acepta " + std::to_string(in_ch) + " entrada(s) y " + std::to_string(channels) +
+              " salida(s) (¿versión Mono/Stereo equivocada?), error " + std::to_string(st);
       return false;
     }
   }
@@ -131,7 +132,7 @@ bool AuProcessor::prepare(double sample_rate, uint32_t max_frames, int channels,
   }
   initialized_ = true;
 
-  in_.assign(size_t(channels), std::vector<float>(max_slice, 0.0f));
+  in_.assign(size_t(in_ch), std::vector<float>(max_slice, 0.0f));
   out_.assign(size_t(channels), std::vector<float>(max_slice, 0.0f));
   abl_storage_.assign(offsetof(AudioBufferList, mBuffers) + sizeof(AudioBuffer) * size_t(channels),
                       0);
@@ -141,7 +142,7 @@ bool AuProcessor::prepare(double sample_rate, uint32_t max_frames, int channels,
 OSStatus AuProcessor::input_callback(void* ref, AudioUnitRenderActionFlags*, const AudioTimeStamp*,
                                      UInt32, UInt32 frames, AudioBufferList* io) {
   auto* self = static_cast<AuProcessor*>(ref);
-  const UInt32 n = std::min<UInt32>(io->mNumberBuffers, UInt32(self->channels_));
+  const UInt32 n = std::min<UInt32>(io->mNumberBuffers, UInt32(self->in_ch_));
   for (UInt32 c = 0; c < n; ++c) {
     float* src = self->in_[c].data();
     if (io->mBuffers[c].mData == nullptr) {
@@ -157,7 +158,8 @@ OSStatus AuProcessor::input_callback(void* ref, AudioUnitRenderActionFlags*, con
 void AuProcessor::process(float* const* io, int channels, uint32_t frames) {
   if (!initialized_) return;
   const int n = std::min(channels, channels_);
-  for (int c = 0; c < n; ++c) std::memcpy(in_[size_t(c)].data(), io[c], frames * sizeof(float));
+  const int ni = std::min(channels, in_ch_);
+  for (int c = 0; c < ni; ++c) std::memcpy(in_[size_t(c)].data(), io[c], frames * sizeof(float));
   current_frames_ = frames;
 
   auto* abl = reinterpret_cast<AudioBufferList*>(abl_storage_.data());

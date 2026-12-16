@@ -13,7 +13,13 @@ struct CatalogEntry {
   std::string maker;      // "Waves", "Apple", "DSP"
   std::vector<std::string> variants;  // AU: nombres reales; VST3: "ruta|id de clase|nombre"
   std::string format;                 // "AU", "VST3" o vacío (propios)
+  bool hidden = false;  // VST3 que también está como AU: no se ofrece (se prefiere el AU), pero
+                        // sigue cargando en shows viejos que lo usan
 };
+
+// Canales que se le piden a la fábrica para el plugin que convierte el canal de mono a
+// estéreo: se prefiere su versión "Mono/Stereo" (1 entrada, 2 salidas).
+constexpr int kMonoToStereo = -2;
 
 // Plugins de afinación (Auto-Tune, Waves Tune, Melodyne...): los únicos que acepta el slot de pitch.
 bool is_pitch_plugin(const CatalogEntry& e);
@@ -42,7 +48,8 @@ std::vector<CatalogEntry> catalog_with(const std::vector<Vst3Found>& vst3);
 std::vector<CatalogEntry> system_catalog(const std::vector<std::string>& extra_vst3_dirs = {},
                                          std::vector<std::string>* errors = nullptr);
 
-// Elige la variante del AU según la cantidad de canales del canal del mixer.
+// Elige la variante según los canales: 1 (Mono), 2 (Stereo) o kMonoToStereo (Mono/Stereo; si
+// no hay, Stereo).
 std::string pick_variant(const CatalogEntry& e, int channels);
 
 }  // namespace dspaes::mixer

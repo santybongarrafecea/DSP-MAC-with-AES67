@@ -29,6 +29,15 @@ class Processor {
   // Se llama una vez, fuera del hilo de audio.
   virtual bool prepare(double sample_rate, uint32_t max_frames, int channels,
                        std::string& error) = 0;
+  // Entradas y salidas distintas (un plugin "Mono/Stereo": 1 entrada, 2 salidas). Después,
+  // process() recibe io con `out` canales y usa los primeros `in` como entrada.
+  virtual bool prepare_io(double sample_rate, uint32_t max_frames, int in, int out, std::string& error) {
+    if (in != out) {
+      error = name() + " no admite " + std::to_string(in) + " entrada(s) y " + std::to_string(out) + " salida(s)";
+      return false;
+    }
+    return prepare(sample_rate, max_frames, out, error);
+  }
   // Hilo de audio. Procesa en el lugar: io[c][i].
   virtual void process(float* const* io, int channels, uint32_t frames) = 0;
   virtual uint32_t latency_samples() const { return 0; }

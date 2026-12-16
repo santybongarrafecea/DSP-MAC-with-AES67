@@ -116,7 +116,8 @@ class Mixer {
  private:
   struct SlotModel {
     std::string id, name;
-    int ch = 1;
+    int ch = 1;    // canales con los que trabaja
+    int mode = 1;  // 1 mono, 2 estéreo, 3 convierte mono a estéreo (versión Mono/Stereo si hay)
     std::shared_ptr<host::Processor> proc;
     std::shared_ptr<host::DelayProcessor> byp;  // mantiene la latencia en bypass
   };

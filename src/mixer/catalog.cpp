@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <map>
+#include <set>
 
 #if defined(__APPLE__)
 #include "host/au_processor.hpp"
@@ -122,7 +123,20 @@ std::vector<CatalogEntry> catalog_with(const std::vector<Vst3Found>& found) {
   for (const auto& a : host::list_audio_units()) names.push_back(a.name);
   for (auto& e : build_catalog(names)) out.push_back(std::move(e));
 #endif
-  for (auto& e : build_vst3_catalog(found)) out.push_back(std::move(e));
+  // Si un plugin está como AU y como VST3, se ofrece solo el AU.
+  auto key = [](const CatalogEntry& e) {
+    std::string k;
+    for (char c : lower(e.maker + "|" + e.name))
+      if (std::isalnum(static_cast<unsigned char>(c)) || c == '|') k += c;
+    return k;
+  };
+  std::set<std::string> au_keys;
+  for (const auto& e : out)
+    if (e.format == "AU") au_keys.insert(key(e));
+  for (auto& e : build_vst3_catalog(found)) {
+    e.hidden = au_keys.count(key(e)) > 0;
+    out.push_back(std::move(e));
+  }
   std::stable_sort(out.begin() + 3, out.end(), [](const CatalogEntry& a, const CatalogEntry& b) {
     return lower(a.maker + "\x01" + a.name + "\x01" + a.format) <
            lower(b.maker + "\x01" + b.name + "\x01" + b.format);
@@ -130,22 +144,31 @@ std::vector<CatalogEntry> catalog_with(const std::vector<Vst3Found>& found) {
   return out;
 }
 
+namespace {
+// Qué variante es, por su nombre: 1 mono, 2 estéreo, 3 mono a estéreo, 0 sin marca.
+int variant_kind(const std::string& v) {
+  const auto bar = v.rfind('|');  // en VST3 el nombre está al final de "ruta|id|nombre"
+  const std::string l = lower(bar == std::string::npos ? v : v.substr(bar + 1));
+  for (const char* ms : {"mono/stereo", "mono-stereo", "mono>stereo", "mono->stereo", "mono to stereo", "(m/s)",
+                         " m/s", "(m>s)", "m->s"}) {
+    if (l.find(ms) != std::string::npos) return 3;
+  }
+  if (l.find("stereo") != std::string::npos || l.find("(s)") != std::string::npos) return 2;
+  if (l.find("mono") != std::string::npos || l.find("(m)") != std::string::npos) return 1;
+  return 0;
+}
+}  // namespace
+
 std::string pick_variant(const CatalogEntry& e, int channels) {
   if (e.variants.empty()) return "";
-  const char* want = channels == 1 ? "mono" : "stereo";
-  // En VST3 el nombre está al final de "ruta|id|nombre".
-  auto label = [](const std::string& v) {
-    const auto bar = v.rfind('|');
-    return bar == std::string::npos ? v : v.substr(bar + 1);
-  };
-  for (const auto& v : e.variants) {
-    if (lower(label(v)).find(want) != std::string::npos) return v;
-  }
-  // Sin marca de formato: suele ser el que acepta cualquier cantidad de canales.
-  for (const auto& v : e.variants) {
-    const std::string l = lower(label(v));
-    if (l.find("mono") == std::string::npos && l.find("stereo") == std::string::npos) return v;
-  }
+  // Orden de preferencia de cada caso; 0 = sin marca (suele aceptar cualquier cantidad).
+  std::vector<int> pref;
+  if (channels == kMonoToStereo) pref = {3, 2, 0};
+  else if (channels == 1) pref = {1, 0};
+  else pref = {2, 0};
+  for (int want : pref)
+    for (const auto& v : e.variants)
+      if (variant_kind(v) == want) return v;
   return e.variants.front();
 }
 

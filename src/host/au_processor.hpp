@@ -28,7 +28,10 @@ class AuProcessor : public Processor {
   ~AuProcessor() override;
 
   std::string name() const override { return name_; }
-  bool prepare(double sample_rate, uint32_t max_frames, int channels, std::string& error) override;
+  bool prepare(double sample_rate, uint32_t max_frames, int channels, std::string& error) override {
+    return prepare_io(sample_rate, max_frames, channels, channels, error);
+  }
+  bool prepare_io(double sample_rate, uint32_t max_frames, int in, int out, std::string& error) override;
   void process(float* const* io, int channels, uint32_t frames) override;
   uint32_t latency_samples() const override;
   std::vector<ParamInfo> params() const override;
@@ -49,7 +52,8 @@ class AuProcessor : public Processor {
   AudioComponentInstance au_ = nullptr;
   std::string name_;
   bool initialized_ = false;
-  int channels_ = 0;
+  int channels_ = 0;  // salidas
+  int in_ch_ = 0;     // entradas
   double rate_ = 48000;
   Float64 sample_time_ = 0;
   std::vector<std::vector<float>> in_, out_;

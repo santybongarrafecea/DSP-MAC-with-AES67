@@ -158,6 +158,7 @@ std::string MixerApi::catalog_message() const {
     o["maker"] = e.maker;
     o["format"] = e.format;
     o["pitch"] = mixer::is_pitch_plugin(e);
+    if (e.hidden) o["hidden"] = true;
     const Json& l = lp.get(e.id);
     if (l.has("samples")) o["latency"] = l.get("samples");
     else if (l.has("error")) o["latency_error"] = l.get("error");
