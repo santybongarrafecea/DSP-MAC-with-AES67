@@ -38,6 +38,8 @@ struct StripInfo {
   std::string name;
   int input = -1;      // canal de entrada (0-based), -1 = ninguno
   int output = -1;     // salida (0-based), -1 = ninguna. Varios canales a la misma salida se suman.
+  bool stereo = false; // la entrada mono se abre a L/R y los plugins trabajan en estéreo
+  int output_r = -1;   // salida del lado derecho (solo en estéreo)
   bool mute = false;
   bool bypass = false;
   int group = 0;
@@ -82,6 +84,10 @@ class Mixer {
   bool set_mute(int strip, bool v, std::string& error);
   bool set_input(int strip, int input, std::string& error);
   bool set_output(int strip, int output, std::string& error);
+  bool set_output_r(int strip, int output, std::string& error);
+  // Pasa el canal a estéreo (o vuelve a mono): recarga sus plugins con 2 canales y les copia
+  // los parámetros. Puede tardar (carga plugins); no corta el audio de los otros canales.
+  bool set_stereo(int strip, bool stereo, std::string& error);
   bool set_name(int strip, const std::string& name, std::string& error);
   bool set_group(int strip, int group, std::string& error);
   bool params(int strip, int slot, std::vector<host::ParamInfo>& out, std::vector<float>& values,
@@ -108,6 +114,7 @@ class Mixer {
   };
   struct StripModel {
     std::string name;
+    int channels = 1;
     int group = 0;
     std::array<SlotModel, kSlots> slots;
     std::shared_ptr<host::DelayProcessor> comp;
@@ -122,6 +129,7 @@ class Mixer {
   struct StripCtl {
     std::atomic<int> input{-1};
     std::atomic<int> output{-1};
+    std::atomic<int> output_r{-1};
     std::atomic<bool> mute{false};
     std::atomic<bool> bypass{false};
     std::atomic<float> in_peak{0}, out_peak{0};
@@ -134,6 +142,7 @@ class Mixer {
       std::shared_ptr<host::DelayProcessor> byp;
     };
     struct Strip {
+      int channels = 1;
       std::array<Slot, kSlots> slots;
       std::shared_ptr<host::DelayProcessor> comp;
     };

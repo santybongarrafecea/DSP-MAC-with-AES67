@@ -159,6 +159,22 @@ void test_mixer() {
   CHECK(m.set_output(0, 0, err));
   CHECK(m.set_output(2, 2, err));
 
+  // Estéreo: la entrada mono sale por L y R; el plugin se recarga con 2 canales y conserva
+  // su lugar. Volver a mono deja solo L.
+  CHECK(m.insert(3, 0, "x:double", err));
+  CHECK(m.set_stereo(3, true, err));
+  CHECK(m.info()[3].stereo);
+  CHECK(m.info()[3].slots[0].used);
+  CHECK(m.set_output_r(3, 1, err));
+  out = run_block(m, 4, 4, 3, 0.25f, 3);
+  CHECK(std::fabs(out[0] - 0.5f) < 1e-6f);
+  out = run_block(m, 4, 4, 3, 0.25f, 1);
+  CHECK(std::fabs(out[0] - 0.5f) < 1e-6f);
+  CHECK(m.set_stereo(3, false, err));
+  out = run_block(m, 4, 4, 3, 0.25f, 1);
+  CHECK(std::fabs(out[0]) < 1e-6f);
+  CHECK(m.remove(3, 0, err));
+
   // Plugin que duplica.
   CHECK(m.insert(1, 3, "x:double", err));
   out = run_block(m, 4, 4, 1, 0.25f, 1);

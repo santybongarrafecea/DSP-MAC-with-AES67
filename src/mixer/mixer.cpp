@@ -50,7 +50,7 @@ Mixer::Mixer(int strips, int inputs, double sample_rate, uint32_t max_frames)
       model_(size_t(strips)),
       ctl_(new StripCtl[size_t(strips)]),
       factory_(default_factory),
-      scratch_(size_t(strips), std::vector<float>(max_frames, 0.0f)),
+      scratch_(size_t(strips) * 2, std::vector<float>(max_frames, 0.0f)),
       last_meter_(std::chrono::steady_clock::now()) {
   for (int s = 0; s < strips; ++s) {
     model_[size_t(s)].name = "Canal " + std::to_string(s + 1);
@@ -112,7 +112,7 @@ void Mixer::publish() {
       if (want > 0) {
         auto d = std::make_shared<host::DelayProcessor>(want);
         std::string e;
-        d->prepare(rate_, max_frames_, 1, e);
+        d->prepare(rate_, max_frames_, s.channels, e);
         s.comp = std::move(d);
       }
     }
@@ -126,6 +126,7 @@ void Mixer::publish() {
       g->strips[i].slots[size_t(j)].byp = model_[i].slots[size_t(j)].byp;
     }
     g->strips[i].comp = model_[i].comp;
+    g->strips[i].channels = model_[i].channels;
   }
   Graph* old = graph_.exchange(g);
   // Esperar a que el hilo de audio suelte el grafo viejo antes de borrarlo.
@@ -140,8 +141,10 @@ bool Mixer::insert(int strip, int slot, const std::string& plugin_id, std::strin
   }
   CatalogEntry entry;
   ProcessorFactory factory;
+  int ch = 1;
   {
     std::lock_guard<std::mutex> lk(mutex_);
+    ch = model_[size_t(strip)].channels;
     const auto it = std::find_if(catalog_.begin(), catalog_.end(),
                                  [&](const CatalogEntry& e) { return e.id == plugin_id; });
     if (it == catalog_.end()) {
@@ -152,16 +155,20 @@ bool Mixer::insert(int strip, int slot, const std::string& plugin_id, std::strin
     factory = factory_;
   }
   // Cargar un plugin puede tardar: se hace sin bloquear el resto del control.
-  std::unique_ptr<host::Processor> p = factory(entry, 1, error);
+  std::unique_ptr<host::Processor> p = factory(entry, ch, error);
   if (!p) return false;
-  if (!p->prepare(rate_, max_frames_, 1, error)) return false;
+  if (!p->prepare(rate_, max_frames_, ch, error)) return false;
   std::shared_ptr<host::DelayProcessor> byp;
   if (p->latency_samples() > 0) {
     byp = std::make_shared<host::DelayProcessor>(p->latency_samples());
     std::string e;
-    byp->prepare(rate_, max_frames_, 1, e);
+    byp->prepare(rate_, max_frames_, ch, e);
   }
   std::lock_guard<std::mutex> lk(mutex_);
+  if (model_[size_t(strip)].channels != ch) {
+    error = "el canal cambió entre mono y estéreo mientras se cargaba el plugin";
+    return false;
+  }
   auto& sm = model_[size_t(strip)].slots[size_t(slot)];
   sm.id = entry.id;
   sm.name = entry.name;
@@ -243,6 +250,79 @@ bool Mixer::set_output(int strip, int output, std::string& error) {
     return false;
   }
   ctl_[size_t(strip)].output = output;
+  return true;
+}
+
+bool Mixer::set_output_r(int strip, int output, std::string& error) {
+  if (!check(strip, -1, error)) return false;
+  if (output < -1 || output >= outputs_) {
+    error = "salida inválida: " + std::to_string(output + 1);
+    return false;
+  }
+  ctl_[size_t(strip)].output_r = output;
+  return true;
+}
+
+bool Mixer::set_stereo(int strip, bool stereo, std::string& error) {
+  if (!check(strip, -1, error)) return false;
+  const int ch = stereo ? 2 : 1;
+  struct Old {
+    CatalogEntry entry;
+    std::shared_ptr<host::Processor> proc;
+  };
+  std::array<Old, kSlots> old;
+  ProcessorFactory factory;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    auto& m = model_[size_t(strip)];
+    if (m.channels == ch) return true;
+    for (int j = 0; j < kSlots; ++j) {
+      const auto& sl = m.slots[size_t(j)];
+      if (!sl.proc) continue;
+      const auto it = std::find_if(catalog_.begin(), catalog_.end(),
+                                   [&](const CatalogEntry& e) { return e.id == sl.id; });
+      old[size_t(j)].entry = it != catalog_.end() ? *it : CatalogEntry{sl.id, sl.name, "", {}, {}};
+      old[size_t(j)].proc = sl.proc;
+    }
+    factory = factory_;
+  }
+  // Cargar los plugins nuevos fuera del lock; si alguno falla, el canal queda como estaba.
+  std::array<SlotModel, kSlots> fresh;
+  for (int j = 0; j < kSlots; ++j) {
+    const auto& o = old[size_t(j)];
+    if (!o.proc) continue;
+    std::string e;
+    std::unique_ptr<host::Processor> p = factory(o.entry, ch, e);
+    if (!p || !p->prepare(rate_, max_frames_, ch, e)) {
+      error = o.entry.name + ": " + (e.empty() ? "no se pudo cargar en " + std::string(stereo ? "estéreo" : "mono") : e);
+      return false;
+    }
+    for (const auto& pi : o.proc->params()) p->set_param(pi.id, o.proc->get_param(pi.id));
+    auto& f = fresh[size_t(j)];
+    f.id = o.entry.id;
+    f.name = o.entry.name;
+    if (p->latency_samples() > 0) {
+      f.byp = std::make_shared<host::DelayProcessor>(p->latency_samples());
+      f.byp->prepare(rate_, max_frames_, ch, e);
+    }
+    f.proc = std::shared_ptr<host::Processor>(std::move(p));
+  }
+  std::lock_guard<std::mutex> lk(mutex_);
+  auto& m = model_[size_t(strip)];
+  for (int j = 0; j < kSlots; ++j) {
+    // Si mientras tanto cambiaron los slots, se respeta lo nuevo (vacío queda vacío).
+    if (m.slots[size_t(j)].proc && m.slots[size_t(j)].proc == old[size_t(j)].proc) m.slots[size_t(j)] = fresh[size_t(j)];
+    else if (m.slots[size_t(j)].proc) m.slots[size_t(j)] = SlotModel{};
+  }
+  m.channels = ch;
+  m.comp.reset();  // se rearma con la cantidad de canales nueva
+  m.comp_samples = 0;
+  auto& c = ctl_[size_t(strip)];
+  if (stereo && c.output_r.load() < 0) {
+    const int o = c.output.load();
+    c.output_r = (o >= 0 && o + 1 < outputs_) ? o + 1 : o;
+  }
+  publish();
   return true;
 }
 
@@ -329,6 +409,8 @@ std::vector<StripInfo> Mixer::info() const {
     o.group = m.group;
     o.input = ctl_[i].input;
     o.output = ctl_[i].output;
+    o.output_r = ctl_[i].output_r;
+    o.stereo = m.channels == 2;
     o.mute = ctl_[i].mute;
     o.bypass = ctl_[i].bypass;
     o.latency = strip_latency(m);
@@ -390,7 +472,9 @@ void Mixer::process(const float* const* in, int in_channels, float* const* out, 
   for (size_t s = 0; s < n; ++s) {
     auto& c = ctl_[s];
     auto& gs = g->strips[s];
-    float* buf = scratch_[s].data();
+    const int ch = gs.channels;
+    float* buf = scratch_[2 * s].data();
+    float* buf_r = scratch_[2 * s + 1].data();
     const int input = c.input.load(std::memory_order_relaxed);
     float pk = 0;
     if (input >= 0 && input < in_channels) {
@@ -404,35 +488,44 @@ void Mixer::process(const float* const* in, int in_channels, float* const* out, 
     }
     if (pk > c.in_peak.load(std::memory_order_relaxed)) c.in_peak.store(pk, std::memory_order_relaxed);
 
-    float* io[1] = {buf};
+    // Estéreo: la entrada mono se copia a los dos lados y los plugins abren la imagen.
+    if (ch == 2) std::copy(buf, buf + frames, buf_r);
+    float* io[2] = {buf, buf_r};
     const bool strip_byp = c.bypass.load(std::memory_order_relaxed);
     for (int j = 0; j < kSlots; ++j) {
       auto& sl = gs.slots[size_t(j)];
       if (!sl.proc) continue;
       if (strip_byp || c.slots[size_t(j)].bypass.load(std::memory_order_relaxed)) {
-        if (sl.byp) sl.byp->process(io, 1, frames);
+        if (sl.byp) sl.byp->process(io, ch, frames);
         continue;
       }
       const auto t0 = std::chrono::steady_clock::now();
-      sl.proc->process(io, 1, frames);
+      sl.proc->process(io, ch, frames);
       const auto t1 = std::chrono::steady_clock::now();
       c.slots[size_t(j)].ns.fetch_add(
           uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),
           std::memory_order_relaxed);
     }
-    if (gs.comp) gs.comp->process(io, 1, frames);
+    if (gs.comp) gs.comp->process(io, ch, frames);
 
     const float target = c.mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
     float gain = c.gain;
     float opk = 0;
     const int output = c.output.load(std::memory_order_relaxed);
     float* dst = (output >= 0 && output < out_channels) ? out[output] : nullptr;
+    const int output_r = c.output_r.load(std::memory_order_relaxed);
+    float* dst_r = (ch == 2 && output_r >= 0 && output_r < out_channels) ? out[output_r] : nullptr;
     for (uint32_t i = 0; i < frames; ++i) {
       if (gain < target) gain = std::min(target, gain + ramp);
       else if (gain > target) gain = std::max(target, gain - ramp);
       const float v = buf[i] * gain;
       if (dst) dst[i] += v;
       opk = std::max(opk, std::fabs(v));
+      if (ch == 2) {
+        const float r = buf_r[i] * gain;
+        if (dst_r) dst_r[i] += r;
+        opk = std::max(opk, std::fabs(r));
+      }
     }
     c.gain = gain;
     if (opk > c.out_peak.load(std::memory_order_relaxed)) c.out_peak.store(opk, std::memory_order_relaxed);

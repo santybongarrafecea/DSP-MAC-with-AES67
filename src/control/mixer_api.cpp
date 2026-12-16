@@ -31,6 +31,8 @@ Json MixerApi::strips_json() const {
     o["name"] = s.name;
     o["input"] = s.input;
     o["output"] = s.output;
+    o["output_r"] = s.output_r;
+    o["stereo"] = s.stereo;
     o["mute"] = s.mute;
     o["bypass"] = s.bypass;
     o["group"] = s.group;
@@ -150,6 +152,8 @@ Json MixerApi::snapshot() const {
     o["name"] = s.name;
     o["input"] = s.input;
     o["output"] = s.output;
+    o["output_r"] = s.output_r;
+    o["stereo"] = s.stereo;
     o["mute"] = s.mute;
     o["bypass"] = s.bypass;
     o["group"] = s.group;
@@ -194,6 +198,8 @@ bool MixerApi::apply(const Json& snap, std::string& error) {
     if (o.has("name")) mixer_.set_name(s, o.get("name").as_string(), e);
     if (o.has("input") && !mixer_.set_input(s, o.get("input").as_int(-1), e)) note(e);
     if (o.has("output") && !mixer_.set_output(s, o.get("output").as_int(-1), e)) note(e);
+    if (!mixer_.set_stereo(s, o.get("stereo").as_bool(), e)) note(e);
+    if (o.has("output_r") && !mixer_.set_output_r(s, o.get("output_r").as_int(-1), e)) note(e);
     mixer_.set_mute(s, o.get("mute").as_bool(), e);
     mixer_.set_strip_bypass(s, o.get("bypass").as_bool(), e);
     if (!mixer_.set_group(s, o.get("group").as_int(0), e)) note(e);
@@ -295,6 +301,8 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     if (m.has("bypass")) ok = ok && mixer_.set_strip_bypass(strip, m.get("bypass").as_bool(), err);
     if (m.has("input")) ok = ok && mixer_.set_input(strip, m.get("input").as_int(-1), err);
     if (m.has("output")) ok = ok && mixer_.set_output(strip, m.get("output").as_int(-1), err);
+    if (m.has("stereo")) ok = ok && mixer_.set_stereo(strip, m.get("stereo").as_bool(), err);
+    if (m.has("output_r")) ok = ok && mixer_.set_output_r(strip, m.get("output_r").as_int(-1), err);
     if (m.has("group")) ok = ok && mixer_.set_group(strip, m.get("group").as_int(0), err);
   } else if (cmd == "slot.insert") {
     ok = mixer_.insert(strip, slot, m.get("plugin").as_string(), err);

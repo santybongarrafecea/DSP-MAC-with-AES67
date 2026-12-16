@@ -1,7 +1,7 @@
 // Protocolo de control del mixer (JSON sobre WebSocket) y archivo de estado.
 //
 // Cliente -> servidor: {"cmd": "...", ...}. Respuesta de error: {"type":"error","message":...}.
-//   strip.set     {strip, name?, mute?, bypass?, input?, output?, group?}
+//   strip.set     {strip, name?, mute?, bypass?, input?, output?, output_r?, stereo?, group?}
 //   slot.insert   {strip, slot, plugin}      (plugin = id del catálogo)
 //   slot.remove   {strip, slot}
 //   slot.move     {strip, from, to}

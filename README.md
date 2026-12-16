@@ -219,7 +219,9 @@ la derecha de la UI web), o por línea de comandos:
 ```
 
 La entrada y la salida de cada canal se eligen con los selectores de arriba y de abajo del canal
-(varios canales a la misma salida se suman).
+(varios canales a la misma salida se suman). El botón **ST** pasa el canal a estéreo: la entrada
+mono se abre a L y R, los plugins se recargan en estéreo (conservan sus parámetros) y aparece un
+segundo selector para la salida R. Sirve, por ejemplo, para una reverb en un canal mono.
 La configuración se guarda en `~/Library/Application Support/DSP AES67/config.json`; al aplicarla
 el programa se reinicia solo y los canales y plugins quedan como estaban.
 
@@ -237,4 +239,4 @@ ahora se elige la entrada y se ve la actividad; asignar controles viene después
 
 5. Pruebas de horas sin clicks y medición de latencia real con la CL5.
 6. Asignar controles MIDI.
-7. Canales estéreo.
+7. Canales con entrada estéreo (dos entradas L/R).

@@ -37,6 +37,12 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 .mixer { display: grid; column-gap: 4px; row-gap: 6px; width: max-content; position: relative; padding: 6px 0; }
 .stripbg { background: var(--panel); border: 1px solid var(--line); margin: -6px 0; z-index: 0; }
 .cell { position: relative; z-index: 1; margin: 0 6px; min-width: 0; }
+.outcell { display: flex; flex-direction: column; gap: 3px; }
+.orow { display: flex; gap: 3px; }
+.orow select.input { flex: 1 1 auto; min-width: 0; }
+.stbtn { flex: 0 0 30px; height: 30px; padding: 0; border: 1px solid var(--line); background: var(--btn); font-size: 10px; font-weight: 700; }
+.stbtn.on { background: var(--dark); color: #fff; }
+.stsp { flex: 0 0 30px; }
 select.input { height: 30px; width: 100%; border: 1px solid var(--line); background: #d0d0d0; font-size: 11px; }
 .meter { display: flex; justify-content: center; gap: 6px; padding: 5px 0; }
 .scale { position: relative; width: 22px; font-size: 9px; color: #333; }
@@ -276,16 +282,28 @@ function render() {
     const c4 = div('cell', meterHtml('out', 130, ['0', '-12', '-24', '-36', '-48', '-60']));
     e.outBar = c4.querySelector('.bar > div'); place(c4, i, 'outmeter');
 
-    // Salida (varios canales a la misma salida se suman)
-    const co = div('cell');
-    const osel = document.createElement('select');
-    osel.className = 'input'; osel.setAttribute('aria-label', 'Salida del canal ' + (i + 1));
-    osel.title = 'Salida del canal';
-    osel.add(new Option('— Sin salida —', '-1'));
-    (state.outputs || []).forEach((o) => osel.add(new Option(o.label, String(o.index))));
-    osel.value = String(s.output === undefined ? -1 : s.output);
-    osel.onchange = () => send({ cmd: 'strip.set', strip: i, output: Number(osel.value) });
-    co.appendChild(osel); place(co, i, 'output');
+    // Salida (varios canales a la misma salida se suman). ST abre el canal a estéreo: la entrada
+    // mono va a L y R y los plugins trabajan en estéreo (por ejemplo, una reverb).
+    const co = div('cell outcell');
+    const outSel = (value, label, key) => {
+      const o = document.createElement('select');
+      o.className = 'input'; o.setAttribute('aria-label', label + ' del canal ' + (i + 1)); o.title = label;
+      o.add(new Option(key === 'output_r' ? '— R sin salida —' : (s.stereo ? '— L sin salida —' : '— Sin salida —'), '-1'));
+      (state.outputs || []).forEach((x) => o.add(new Option((s.stereo ? (key === 'output_r' ? 'R · ' : 'L · ') : '') + x.label, String(x.index))));
+      o.value = String(value === undefined ? -1 : value);
+      o.onchange = () => send({ cmd: 'strip.set', strip: i, [key]: Number(o.value) });
+      return o;
+    };
+    const orow = div('orow');
+    const st = document.createElement('button');
+    st.className = 'stbtn' + (s.stereo ? ' on' : ''); st.textContent = 'ST';
+    st.setAttribute('aria-pressed', String(!!s.stereo));
+    st.title = s.stereo ? 'Canal estéreo: tocá para volver a mono' : 'Pasar el canal a estéreo (la entrada mono se abre a L y R)';
+    st.onclick = () => { st.disabled = true; st.textContent = '…'; send({ cmd: 'strip.set', strip: i, stereo: !s.stereo }); };
+    orow.appendChild(st); orow.appendChild(outSel(s.output, s.stereo ? 'Salida L' : 'Salida', 'output'));
+    co.appendChild(orow);
+    if (s.stereo) { const r = div('orow'); const sp = div('stsp'); r.appendChild(sp); r.appendChild(outSel(s.output_r, 'Salida R', 'output_r')); co.appendChild(r); }
+    place(co, i, 'output');
 
     const c5 = div('cell');
     const mute = document.createElement('button');
