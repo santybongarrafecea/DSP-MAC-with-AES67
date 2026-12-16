@@ -218,7 +218,8 @@ la derecha de la UI web), o por línea de comandos:
 ./build/aes67-dsp --audio coreaudio --device "Babyface" --sample-rate 48000 --buffer 64
 ```
 
-La entrada N de la placa se elige en el selector de cada canal y el canal N sale por la salida N.
+La entrada y la salida de cada canal se eligen con los selectores de arriba y de abajo del canal
+(varios canales a la misma salida se suman).
 La configuración se guarda en `~/Library/Application Support/DSP AES67/config.json`; al aplicarla
 el programa se reinicia solo y los canales y plugins quedan como estaban.
 
@@ -235,5 +236,5 @@ ahora se elige la entrada y se ve la actividad; asignar controles viene después
 ## Próximas fases
 
 5. Pruebas de horas sin clicks y medición de latencia real con la CL5.
-6. Asignar controles MIDI y ruteo de salidas para placas con pocas salidas.
+6. Asignar controles MIDI.
 7. Canales estéreo.

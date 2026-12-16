@@ -30,6 +30,7 @@ Json MixerApi::strips_json() const {
     o["index"] = int(i);
     o["name"] = s.name;
     o["input"] = s.input;
+    o["output"] = s.output;
     o["mute"] = s.mute;
     o["bypass"] = s.bypass;
     o["group"] = s.group;
@@ -69,6 +70,15 @@ std::string MixerApi::state_message() const {
     inputs.push_back(in);
   }
   j["inputs"] = inputs;
+  Json outputs = Json::array();
+  for (int i = 0; i < mixer_.output_count(); ++i) {
+    Json o = Json::object();
+    o["index"] = i;
+    o["label"] = size_t(i) < output_labels_.size() ? output_labels_[size_t(i)]
+                                                   : "Salida " + std::to_string(i + 1);
+    outputs.push_back(o);
+  }
+  j["outputs"] = outputs;
   j["slots"] = mixer::kSlots;
   j["groups"] = mixer::kGroups;
   j["sample_rate"] = mixer_.sample_rate();
@@ -139,6 +149,7 @@ Json MixerApi::snapshot() const {
     Json o = Json::object();
     o["name"] = s.name;
     o["input"] = s.input;
+    o["output"] = s.output;
     o["mute"] = s.mute;
     o["bypass"] = s.bypass;
     o["group"] = s.group;
@@ -182,6 +193,7 @@ bool MixerApi::apply(const Json& snap, std::string& error) {
     std::string e;
     if (o.has("name")) mixer_.set_name(s, o.get("name").as_string(), e);
     if (o.has("input") && !mixer_.set_input(s, o.get("input").as_int(-1), e)) note(e);
+    if (o.has("output") && !mixer_.set_output(s, o.get("output").as_int(-1), e)) note(e);
     mixer_.set_mute(s, o.get("mute").as_bool(), e);
     mixer_.set_strip_bypass(s, o.get("bypass").as_bool(), e);
     if (!mixer_.set_group(s, o.get("group").as_int(0), e)) note(e);
@@ -282,6 +294,7 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     if (m.has("mute")) ok = ok && mixer_.set_mute(strip, m.get("mute").as_bool(), err);
     if (m.has("bypass")) ok = ok && mixer_.set_strip_bypass(strip, m.get("bypass").as_bool(), err);
     if (m.has("input")) ok = ok && mixer_.set_input(strip, m.get("input").as_int(-1), err);
+    if (m.has("output")) ok = ok && mixer_.set_output(strip, m.get("output").as_int(-1), err);
     if (m.has("group")) ok = ok && mixer_.set_group(strip, m.get("group").as_int(0), err);
   } else if (cmd == "slot.insert") {
     ok = mixer_.insert(strip, slot, m.get("plugin").as_string(), err);

@@ -1,7 +1,7 @@
 // Protocolo de control del mixer (JSON sobre WebSocket) y archivo de estado.
 //
 // Cliente -> servidor: {"cmd": "...", ...}. Respuesta de error: {"type":"error","message":...}.
-//   strip.set     {strip, name?, mute?, bypass?, input?, group?}
+//   strip.set     {strip, name?, mute?, bypass?, input?, output?, group?}
 //   slot.insert   {strip, slot, plugin}      (plugin = id del catálogo)
 //   slot.remove   {strip, slot}
 //   slot.move     {strip, from, to}
@@ -34,6 +34,7 @@ class MixerApi {
 
   // Nombres de las entradas para el selector ("CL5 1-8 · 3").
   void set_input_labels(std::vector<std::string> labels) { input_labels_ = std::move(labels); }
+  void set_output_labels(std::vector<std::string> labels) { output_labels_ = std::move(labels); }
   void set_info(util::Json info) { info_ = std::move(info); }  // block, tasa, etc.
   // Archivo de estado: se carga al arrancar y se guarda después de cada cambio.
   void set_state_file(std::string path) { state_file_ = std::move(path); }
@@ -59,6 +60,7 @@ class MixerApi {
 
   mixer::Mixer& mixer_;
   std::vector<std::string> input_labels_;
+  std::vector<std::string> output_labels_;
   util::Json info_;
   std::string state_file_;
   std::vector<std::pair<std::string, std::string>> failed_;

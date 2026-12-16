@@ -187,7 +187,7 @@ const ROWS = ['input', 'inmeter', 'bypass'];
 function rowsFor(slots) {
   const r = ROWS.slice();
   for (let j = 0; j < slots; j++) r.push('slot' + j);
-  return r.concat(['outmeter', 'mute', 'name', 'bottom']);
+  return r.concat(['outmeter', 'output', 'mute', 'name', 'bottom']);
 }
 
 function meterHtml(cls, h, marks) {
@@ -275,6 +275,17 @@ function render() {
 
     const c4 = div('cell', meterHtml('out', 130, ['0', '-12', '-24', '-36', '-48', '-60']));
     e.outBar = c4.querySelector('.bar > div'); place(c4, i, 'outmeter');
+
+    // Salida (varios canales a la misma salida se suman)
+    const co = div('cell');
+    const osel = document.createElement('select');
+    osel.className = 'input'; osel.setAttribute('aria-label', 'Salida del canal ' + (i + 1));
+    osel.title = 'Salida del canal';
+    osel.add(new Option('— Sin salida —', '-1'));
+    (state.outputs || []).forEach((o) => osel.add(new Option(o.label, String(o.index))));
+    osel.value = String(s.output === undefined ? -1 : s.output);
+    osel.onchange = () => send({ cmd: 'strip.set', strip: i, output: Number(osel.value) });
+    co.appendChild(osel); place(co, i, 'output');
 
     const c5 = div('cell');
     const mute = document.createElement('button');

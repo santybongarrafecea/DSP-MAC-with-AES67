@@ -37,6 +37,7 @@ struct SlotInfo {
 struct StripInfo {
   std::string name;
   int input = -1;      // canal de entrada (0-based), -1 = ninguno
+  int output = -1;     // salida (0-based), -1 = ninguna. Varios canales a la misma salida se suman.
   bool mute = false;
   bool bypass = false;
   int group = 0;
@@ -66,6 +67,10 @@ class Mixer {
 
   int strip_count() const { return int(model_.size()); }
   int input_count() const { return inputs_; }
+  int output_count() const { return outputs_; }
+  // Cantidad de salidas (AES67: canales enviados; placa: salidas de la placa). Por defecto,
+  // una por canal. El canal N va a la salida N mientras exista.
+  void set_output_count(int n);
   double sample_rate() const { return rate_; }
 
   // Control.
@@ -76,6 +81,7 @@ class Mixer {
   bool set_strip_bypass(int strip, bool v, std::string& error);
   bool set_mute(int strip, bool v, std::string& error);
   bool set_input(int strip, int input, std::string& error);
+  bool set_output(int strip, int output, std::string& error);
   bool set_name(int strip, const std::string& name, std::string& error);
   bool set_group(int strip, int group, std::string& error);
   bool params(int strip, int slot, std::vector<host::ParamInfo>& out, std::vector<float>& values,
@@ -90,7 +96,7 @@ class Mixer {
   // Lee y reinicia los picos; calcula la carga de DSP desde la lectura anterior.
   Meters read_meters();
 
-  // Audio. in[c] tiene in_channels canales; out[s] es la salida de cada strip.
+  // Audio. in[c] tiene in_channels canales; out[o] son las salidas (cada canal suma en la suya).
   void process(const float* const* in, int in_channels, float* const* out, int out_channels,
                uint32_t frames);
 
@@ -115,6 +121,7 @@ class Mixer {
   };
   struct StripCtl {
     std::atomic<int> input{-1};
+    std::atomic<int> output{-1};
     std::atomic<bool> mute{false};
     std::atomic<bool> bypass{false};
     std::atomic<float> in_peak{0}, out_peak{0};
@@ -138,6 +145,7 @@ class Mixer {
   void publish();  // con mutex_ tomado
 
   int inputs_;
+  int outputs_;
   double rate_;
   uint32_t max_frames_;
   mutable std::mutex mutex_;

@@ -142,6 +142,23 @@ void test_mixer() {
   CHECK(std::fabs(out[0] - 0.5f) < 1e-6f);
   CHECK(!m.set_input(0, 9, err));
 
+  // Salidas: el canal 0 (entrada 2) a la salida 3; el canal 2 (también entrada 2) se suma ahí.
+  CHECK(m.set_output(0, 3, err));
+  out = run_block(m, 4, 4, 2, 0.5f, 3);
+  CHECK(std::fabs(out[0] - 0.5f) < 1e-6f);
+  out = run_block(m, 4, 4, 2, 0.5f, 0);
+  CHECK(std::fabs(out[0]) < 1e-6f);  // la salida 0 quedó libre
+  CHECK(m.set_output(2, 3, err));
+  out = run_block(m, 4, 4, 2, 0.5f, 3);
+  CHECK(std::fabs(out[0] - 1.0f) < 1e-6f);
+  CHECK(m.set_output(2, -1, err));
+  out = run_block(m, 4, 4, 2, 0.5f, 2);
+  CHECK(std::fabs(out[0]) < 1e-6f);  // sin salida
+  CHECK(!m.set_output(0, 4, err));
+  CHECK(m.info()[0].output == 3);
+  CHECK(m.set_output(0, 0, err));
+  CHECK(m.set_output(2, 2, err));
+
   // Plugin que duplica.
   CHECK(m.insert(1, 3, "x:double", err));
   out = run_block(m, 4, 4, 1, 0.25f, 1);

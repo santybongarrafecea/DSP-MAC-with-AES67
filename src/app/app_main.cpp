@@ -280,7 +280,7 @@ int run_app(Edition edition, int argc, char** argv) {
   ca_cfg.device = conf.device;
   ca_cfg.sample_rate = conf.sample_rate;
   ca_cfg.buffer = uint32_t(conf.buffer);
-  int ca_inputs = 0;
+  int ca_inputs = 0, ca_outputs = 0;
   std::string ca_name;
   if (mode == "coreaudio") {
     if (!engine::coreaudio_supported()) {
@@ -304,6 +304,7 @@ int run_app(Edition edition, int argc, char** argv) {
                    "\" (¿está conectada?)");
       } else {
         ca_inputs = found->inputs;
+        ca_outputs = found->outputs;
         ca_name = found->name;
       }
     }
@@ -370,6 +371,23 @@ int run_app(Edition edition, int argc, char** argv) {
 
   control::MixerApi api(mix);
   api.set_input_labels(input_labels);
+  // Salidas: AES67 y demo, una por canal enviado; placa, las salidas que tenga.
+  {
+    const int outs = mode == "coreaudio" ? ca_outputs : strips;
+    if (mode == "coreaudio") mix.set_output_count(outs);
+    std::vector<std::string> labels;
+    for (int o = 0; o < outs; ++o) {
+      if (mode == "aes67") {
+        const int flow = o / cfg.tx_channels_per_flow;
+        labels.push_back(cfg.tx_name + " " + std::to_string(flow * cfg.tx_channels_per_flow + 1) + "-" +
+                         std::to_string((flow + 1) * cfg.tx_channels_per_flow) + " · " +
+                         std::to_string(o % cfg.tx_channels_per_flow + 1));
+      } else {
+        labels.push_back("Salida " + std::to_string(o + 1));
+      }
+    }
+    api.set_output_labels(labels);
+  }
   api.set_failed_plugins(failed_plugins);
   Json info = Json::object();
   info["block"] = mode == "coreaudio" ? double(conf.buffer) : 48.0;
@@ -414,9 +432,9 @@ int run_app(Edition edition, int argc, char** argv) {
     }
   };
 
-  // Placa: el mixer siempre procesa los 16 canales; la salida N del canal N va a la salida N de
-  // la placa (si la tiene). Si la placa entrega bloques más grandes, se procesa en partes.
-  std::vector<std::vector<float>> ca_out(size_t(strips), std::vector<float>(mix_block, 0.0f));
+  // Placa: el mixer procesa los 16 canales y cada uno suma en la salida de la placa que tenga
+  // elegida. Si la placa entrega bloques más grandes, se procesa en partes.
+  std::vector<std::vector<float>> ca_out(size_t(std::max(ca_outputs, 1)), std::vector<float>(mix_block, 0.0f));
   std::vector<float*> ca_out_ptr;
   for (auto& v : ca_out) ca_out_ptr.push_back(v.data());
   std::vector<const float*> ca_in_ptr(size_t(std::max(ca_inputs, 1)), nullptr);
@@ -426,10 +444,10 @@ int run_app(Edition edition, int argc, char** argv) {
     for (uint32_t pos = 0; pos < frames;) {
       const uint32_t n = std::min(frames - pos, mix_block);
       for (int c = 0; c < in_ch; ++c) ca_in_ptr[size_t(c)] = in[c] + pos;
-      mix.process(ca_in_ptr.data(), in_ch, ca_out_ptr.data(), strips, n);
+      mix.process(ca_in_ptr.data(), in_ch, ca_out_ptr.data(), ca_outputs, n);
       for (int c = 0; c < out_ch; ++c) {
         if (!out[c]) continue;
-        if (c < strips) std::memcpy(out[c] + pos, ca_out[size_t(c)].data(), n * sizeof(float));
+        if (c < ca_outputs) std::memcpy(out[c] + pos, ca_out[size_t(c)].data(), n * sizeof(float));
         else std::memset(out[c] + pos, 0, n * sizeof(float));
       }
       pos += n;

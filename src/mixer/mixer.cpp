@@ -44,6 +44,7 @@ std::unique_ptr<host::Processor> default_factory(const CatalogEntry& e, int chan
 
 Mixer::Mixer(int strips, int inputs, double sample_rate, uint32_t max_frames)
     : inputs_(inputs),
+      outputs_(strips),
       rate_(sample_rate),
       max_frames_(max_frames),
       model_(size_t(strips)),
@@ -54,6 +55,7 @@ Mixer::Mixer(int strips, int inputs, double sample_rate, uint32_t max_frames)
   for (int s = 0; s < strips; ++s) {
     model_[size_t(s)].name = "Canal " + std::to_string(s + 1);
     ctl_[size_t(s)].input = s < inputs ? s : -1;
+    ctl_[size_t(s)].output = s;
   }
   std::lock_guard<std::mutex> lk(mutex_);
   publish();
@@ -229,6 +231,21 @@ bool Mixer::set_input(int strip, int input, std::string& error) {
   return true;
 }
 
+void Mixer::set_output_count(int n) {
+  outputs_ = std::max(0, n);
+  for (size_t s = 0; s < model_.size(); ++s) ctl_[s].output = int(s) < outputs_ ? int(s) : -1;
+}
+
+bool Mixer::set_output(int strip, int output, std::string& error) {
+  if (!check(strip, -1, error)) return false;
+  if (output < -1 || output >= outputs_) {
+    error = "salida inválida: " + std::to_string(output + 1);
+    return false;
+  }
+  ctl_[size_t(strip)].output = output;
+  return true;
+}
+
 bool Mixer::set_name(int strip, const std::string& name, std::string& error) {
   if (!check(strip, -1, error)) return false;
   std::lock_guard<std::mutex> lk(mutex_);
@@ -311,6 +328,7 @@ std::vector<StripInfo> Mixer::info() const {
     o.name = m.name;
     o.group = m.group;
     o.input = ctl_[i].input;
+    o.output = ctl_[i].output;
     o.mute = ctl_[i].mute;
     o.bypass = ctl_[i].bypass;
     o.latency = strip_latency(m);
@@ -367,7 +385,8 @@ void Mixer::process(const float* const* in, int in_channels, float* const* out, 
 
   if (frames > max_frames_) frames = max_frames_;
   const float ramp = 1.0f / (0.002f * float(rate_));  // mute en 2 ms, sin clicks
-  const size_t n = std::min(g->strips.size(), size_t(out_channels));
+  for (int o = 0; o < out_channels; ++o) std::fill(out[o], out[o] + frames, 0.0f);
+  const size_t n = g->strips.size();
   for (size_t s = 0; s < n; ++s) {
     auto& c = ctl_[s];
     auto& gs = g->strips[s];
@@ -406,18 +425,18 @@ void Mixer::process(const float* const* in, int in_channels, float* const* out, 
     const float target = c.mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
     float gain = c.gain;
     float opk = 0;
-    float* dst = out[s];
+    const int output = c.output.load(std::memory_order_relaxed);
+    float* dst = (output >= 0 && output < out_channels) ? out[output] : nullptr;
     for (uint32_t i = 0; i < frames; ++i) {
       if (gain < target) gain = std::min(target, gain + ramp);
       else if (gain > target) gain = std::max(target, gain - ramp);
       const float v = buf[i] * gain;
-      dst[i] = v;
+      if (dst) dst[i] += v;
       opk = std::max(opk, std::fabs(v));
     }
     c.gain = gain;
     if (opk > c.out_peak.load(std::memory_order_relaxed)) c.out_peak.store(opk, std::memory_order_relaxed);
   }
-  for (size_t s = n; s < size_t(out_channels); ++s) std::fill(out[s], out[s] + frames, 0.0f);
   in_use_.store(nullptr);
 }
 
