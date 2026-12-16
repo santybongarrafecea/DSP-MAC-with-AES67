@@ -258,6 +258,20 @@ afinador nuevo la toma al cargarse. En modo demo hay un "Demo Tune" para probarl
 - Tocar el plugin sigue abriendo la interfaz original; el botón **Panel** de arriba lleva al panel
   propio (o a la lista, en "Todos los parámetros"). `--demo` trae "Demo SSLChannel" para probarlo.
 
+## Latencia de cada plugin antes de insertarlo
+
+En la lista de plugins, **Medir latencias** carga cada plugin una vez (en procesos aparte, así uno
+roto no frena nada), anota la latencia que declara y la muestra al lado del nombre, en muestras y
+ms. Es una referencia tomada a la frecuencia y el buffer actuales: el valor real puede cambiar con
+el ajuste del plugin. Se guarda en `latencies.json` en la carpeta de soporte. Con muchos plugins
+(Waves trae cientos) tarda varios minutos; el audio sigue funcionando mientras tanto.
+
+## Estéreo desde un plugin
+
+Manteniendo apretado un plugin (o clic derecho): **Mono → estéreo desde este plugin**. Los plugins
+anteriores siguen en mono; ahí la señal se abre a L/R y ese plugin (por ejemplo una reverb) y los
+siguientes trabajan en estéreo. Aparece la salida R. El botón ST pasa todo el canal a estéreo.
+
 ## Archivos de show
 
 Arriba a la izquierda, **SHOW** muestra el show abierto (con • si tiene cambios sin guardar).

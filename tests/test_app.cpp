@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "app/app_config.hpp"
+#include "app/latency_scan.hpp"
 #include "engine/coreaudio_engine.hpp"
 #include "engine/midi_input.hpp"
 
@@ -21,7 +22,26 @@ static int failures = 0;
     }                                                             \
   } while (0)
 
-int main() {
+// Medición de latencias en procesos aparte (relanza el programa principal en modo medidor).
+void test_latency(const char* exe) {
+  std::vector<dspaes::mixer::CatalogEntry> es = {
+      {"builtin:delay", "Retardo", "DSP", {}, ""}, {"builtin:gain", "Ganancia", "DSP", {}, ""},
+      {"au:nada", "Nada", "X", {"Nada"}, "AU"}, {"builtin:hpf", "Pasa altos", "DSP", {}, ""}};
+  dspaes::app::LatencyScanOptions o;
+  o.self_exe = exe;
+  o.parallel = 2;
+  o.timeout_s = 10;
+  int last = 0;
+  o.progress = [&](int d, int) { last = d; };
+  const auto r = dspaes::app::measure_latencies(es, o, nullptr);
+  CHECK(r.members().size() == 4);
+  CHECK(r.get("builtin:delay").get("samples").as_int(-1) == 0);
+  CHECK(r.get("au:nada").has("error"));
+  CHECK(last == 4);
+}
+
+int main(int argc, char** argv) {
+  if (argc > 1) test_latency(argv[1]);
   app::AppConfig c;
   c.audio = "aes67";
   c.device = "uid-1";

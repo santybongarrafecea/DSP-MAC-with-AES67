@@ -55,6 +55,11 @@ class MixerApi {
   // juntan y se guardan una vez por segundo).
   void flush_save();
   // Plugins que no se pudieron escanear (ruta y motivo), para mostrarlos en la UI.
+  // Latencias medidas antes de insertar (ver app/latency_scan): {sample_rate, measured_at, plugins}.
+  void set_plugin_latencies(util::Json j) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    latencies_ = std::move(j);
+  }
   void set_failed_plugins(std::vector<std::pair<std::string, std::string>> f) { failed_ = std::move(f); }
 
   // Ejecuta un comando. Devuelve la respuesta para el cliente que lo mandó (puede estar
@@ -97,7 +102,8 @@ class MixerApi {
   std::string show_name_;        // show abierto ("" = sin guardar)
   bool show_dirty_ = false;      // cambios desde el último guardado del show
   bool save_pending_ = false;
-  util::Json defaults_;          // configuración inicial, para "Nuevo"
+  util::Json defaults_;
+  util::Json latencies_;          // configuración inicial, para "Nuevo"
   std::vector<std::pair<std::string, std::string>> failed_;
   struct Scene {
     std::string name;

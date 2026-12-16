@@ -160,6 +160,10 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .dialog .failed { margin-top: 10px; font-size: 11px; color: #333; }
 .dialog .failed summary { cursor: pointer; font-weight: 600; }
 .dialog .failed div { padding: 2px 0 2px 12px; overflow-wrap: anywhere; }
+.dialog .latbar { display: flex; align-items: center; gap: 8px; justify-content: space-between; margin: 0 12px 8px; font-size: 11px; color: #333; }
+.dialog .latbar .hbtn { height: 28px; font-size: 11px; }
+.dialog .item .plat { float: right; margin-right: 6px; font-size: 10px; padding: 1px 4px; color: #333; font-variant-numeric: tabular-nums; }
+.dialog .item .plat.nz { background: var(--lv2); border: 1px solid var(--line); }
 .dialog .item .fmt { float: right; font-size: 10px; padding: 1px 4px; border: 1px solid var(--line); background: #e4e4e4; color: #333; }
 .dialog .actions { display: flex; justify-content: flex-end; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--line); }
 .menu { position: fixed; z-index: 11; background: #d0d0d0; border: 1px solid var(--dark); min-width: 170px; }
@@ -248,7 +252,8 @@ function connect() {
     else if (m.type === 'show_data') downloadShow(m);
     else if (m.type === 'key_result') showKeyResults(m.results);
     else if (m.type === 'meters') updateMeters(m);
-    else if (m.type === 'catalog') { catalog = m.plugins; failedPlugins = m.failed || []; }
+    else if (m.type === 'catalog') { catalog = m.plugins; failedPlugins = m.failed || []; catalogLatencyRate = m.latency_rate || 0; catalogLatencyAt = m.latency_measured_at || 0; if (pickerRedraw) pickerRedraw(); }
+    else if (m.type === 'latency_progress') { latScan = m; if (pickerRedraw) pickerRedraw(); if (!m.running) toast('Listo: latencias medidas (' + m.done + ' plugins)'); }
     else if (m.type === 'status') updateStatus(m);
     else if (m.type === 'params') showParams(m);
     else if (m.type === 'param') updateParam(m);
@@ -529,7 +534,7 @@ function pickPlugin(i, j, btn) {
   closeAll();
   const ov = document.createElement('div'); ov.className = 'overlay';
   ov.innerHTML = '<div class="dialog" role="dialog" aria-label="Elegir plugin"><h2></h2>' +
-    '<input class="search" placeholder="Buscar plugin" aria-label="Buscar plugin"><div class="list"></div>' +
+    '<input class="search" placeholder="Buscar plugin" aria-label="Buscar plugin"><div class="latbar"></div><div class="list"></div>' +
     '<div class="actions"><button class="hbtn">Cancelar</button></div></div>';
   const pitchOnly = j === state.pitch_slot;
   ov.querySelector('h2').textContent = state.strips[i].name + (pitchOnly ? ' · afinación' : ' · slot ' + (j + 1));
@@ -542,6 +547,18 @@ function pickPlugin(i, j, btn) {
       if (p.maker !== maker) { maker = p.maker; const h = document.createElement('div'); h.className = 'maker'; h.textContent = maker || 'Otros'; list.appendChild(h); }
       const b = document.createElement('button'); b.className = 'item'; b.textContent = p.name;
       if (p.format) { const f = document.createElement('span'); f.className = 'fmt'; f.textContent = p.format; b.appendChild(f); }
+      if (p.latency !== undefined || p.latency_error) {
+        // Latencia medida antes (referencia): muestras y ms a la frecuencia de la medición.
+        const l = document.createElement('span'); l.className = 'plat';
+        if (p.latency_error) { l.textContent = '?'; l.title = 'No se pudo medir: ' + p.latency_error; }
+        else {
+          const r = catalogLatencyRate || state.sample_rate;
+          l.textContent = p.latency + ' smp · ' + (p.latency / r * 1000).toFixed(2) + ' ms';
+          l.title = 'Latencia medida a ' + (r / 1000) + ' kHz (referencia: puede cambiar según el ajuste del plugin)';
+          if (p.latency > 0) l.classList.add('nz');
+        }
+        b.appendChild(l);
+      }
       b.onclick = () => {
         closeAll();
         if (btn) { btn.classList.add('busy'); btn.textContent = 'Cargando…'; }
@@ -560,11 +577,31 @@ function pickPlugin(i, j, btn) {
     }
   };
   search.oninput = draw;
+  pickerRedraw = () => { if (document.body.contains(ov)) { draw(); drawLatBar(); } };
+  const drawLatBar = () => {
+    const bar = ov.querySelector('.latbar'); bar.innerHTML = '';
+    const t = document.createElement('span');
+    const btn = document.createElement('button'); btn.className = 'hbtn';
+    if (latScan.running) {
+      t.textContent = 'Midiendo latencias… ' + latScan.done + ' de ' + (latScan.total || '?');
+      btn.textContent = 'Detener'; btn.onclick = () => send({ cmd: 'latency.cancel' });
+    } else {
+      const measured = catalog.some((p) => p.latency !== undefined);
+      t.textContent = measured ? 'Latencia de cada plugin: medida' + (catalogLatencyAt ? ' el ' + new Date(catalogLatencyAt * 1000).toLocaleDateString() : '') : 'Todavía no se midió la latencia de los plugins.';
+      btn.textContent = measured ? 'Volver a medir' : 'Medir latencias';
+      btn.title = 'Carga cada plugin una vez, en un proceso aparte, y anota su latencia. Con muchos plugins puede tardar varios minutos; el audio sigue andando.';
+      btn.onclick = () => { send({ cmd: 'latency.scan' }); latScan = { running: true, done: 0, total: 0 }; drawLatBar(); };
+    }
+    bar.appendChild(t); bar.appendChild(btn);
+  };
+  drawLatBar();
   ov.querySelector('.actions button').onclick = closeAll;
   ov.onclick = (ev) => { if (ev.target === ov) closeAll(); };
   document.body.appendChild(ov);
   draw(); search.focus();
 }
+
+let pickerRedraw = null, latScan = { running: false, done: 0, total: 0 }, catalogLatencyRate = 0, catalogLatencyAt = 0;
 
 // ---- Parámetros de un plugin ----
 let paramView = null;  // {strip, slot, rows: Map(id -> {val, input})}

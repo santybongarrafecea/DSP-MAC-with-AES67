@@ -141,6 +141,16 @@ std::string MixerApi::catalog_message() const {
   Json j = Json::object();
   j["type"] = "catalog";
   Json arr = Json::array();
+  Json lat;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    lat = latencies_;
+  }
+  const Json& lp = lat.get("plugins");
+  if (lat.is_object()) {
+    j["latency_rate"] = lat.get("sample_rate");
+    j["latency_measured_at"] = lat.get("measured_at");
+  }
   for (const auto& e : mixer_.catalog()) {
     Json o = Json::object();
     o["id"] = e.id;
@@ -148,6 +158,9 @@ std::string MixerApi::catalog_message() const {
     o["maker"] = e.maker;
     o["format"] = e.format;
     o["pitch"] = mixer::is_pitch_plugin(e);
+    const Json& l = lp.get(e.id);
+    if (l.has("samples")) o["latency"] = l.get("samples");
+    else if (l.has("error")) o["latency_error"] = l.get("error");
     arr.push_back(o);
   }
   j["plugins"] = arr;

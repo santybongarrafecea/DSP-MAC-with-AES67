@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -25,6 +26,7 @@
 #include <unistd.h>
 
 #include "app/app_config.hpp"
+#include "app/latency_scan.hpp"
 #include "control/mixer_api.hpp"
 #include "control/web_assets.hpp"
 #include "control/ws_server.hpp"
@@ -129,6 +131,7 @@ int run_app(Edition edition, int argc, char** argv) {
   // Modo escáner: el programa se relanza a sí mismo para cargar cada plugin aparte.
   int child_code = 0;
   if (host::run_scan_child_if_requested(argc, argv, &child_code)) return child_code;
+  if (run_latency_child_if_requested(argc, argv, &child_code)) return child_code;
   g_stop = 0;
   g_restart = false;
 
@@ -392,6 +395,10 @@ int run_app(Edition edition, int argc, char** argv) {
     api.set_output_labels(labels);
   }
   api.set_failed_plugins(failed_plugins);
+  {
+    Json lat;
+    if (load_latencies(default_latency_path(), lat)) api.set_plugin_latencies(lat);
+  }
   Json info = Json::object();
   info["block"] = mode == "coreaudio" ? double(conf.buffer) : 48.0;
   info["rate"] = rate;
@@ -592,6 +599,11 @@ int run_app(Edition edition, int argc, char** argv) {
     server.broadcast(api.state_message());
   });
   std::atomic<int> status_tick{0};
+  // ---- Medición de latencias de todos los plugins (a pedido, en segundo plano) ----
+  std::thread lat_thread;
+  std::atomic<bool> lat_running{false}, lat_cancel{false};
+  std::atomic<int> lat_done{0}, lat_total{0};
+  const std::string self_exe = host::self_executable_path(argv[0]);
   auto status_message = [&]() {
     Json j = Json::object();
     j["type"] = "status";
@@ -711,6 +723,56 @@ int run_app(Edition edition, int argc, char** argv) {
         if (on && reply.empty()) server.broadcast(api.state_message());
         return;
       }
+      if (cmd == "latency.scan" || cmd == "latency.cancel") {
+        if (cmd == "latency.cancel") {
+          lat_cancel = true;
+          return;
+        }
+        if (lat_running.exchange(true)) return;  // ya está midiendo
+        if (lat_thread.joinable()) lat_thread.join();
+        lat_cancel = false;
+        lat_done = 0;
+        lat_total = 0;
+        lat_thread = std::thread([&, demo_plugins] {
+          LatencyScanOptions lo;
+          lo.self_exe = self_exe;
+          lo.sample_rate = rate;
+          lo.max_frames = mix_block;
+          lo.cancel = &lat_cancel;
+          lo.progress = [&](int d, int t) {
+            lat_done = d;
+            lat_total = t;
+          };
+          const auto entries = mix.catalog();
+          Json res = measure_latencies(entries, lo, [&](const mixer::CatalogEntry& e, Json& r) {
+            // Los propios y los de demostración se miden acá mismo (no cargan nada externo).
+            if (e.id.rfind("builtin:", 0) != 0 && e.id.rfind("demo:", 0) != 0) return false;
+            std::string err;
+            std::unique_ptr<host::Processor> p = demo_plugins ? demo::create_demo(e.id) : nullptr;
+            if (!p) p = mixer::default_factory(e, 1, err);
+            r = Json::object();
+            if (p && p->prepare(rate, mix_block, 1, err)) r["samples"] = int(p->latency_samples());
+            else r["error"] = err.empty() ? "no se pudo cargar" : err;
+            return true;
+          });
+          Json data = Json::object();
+          data["sample_rate"] = rate;
+          data["measured_at"] = double(std::time(nullptr));
+          data["complete"] = !lat_cancel.load();
+          data["plugins"] = res;
+          save_latencies(default_latency_path(), data);
+          api.set_plugin_latencies(data);
+          lat_running = false;
+          Json j = Json::object();
+          j["type"] = "latency_progress";
+          j["running"] = false;
+          j["done"] = lat_done.load();
+          j["total"] = lat_total.load();
+          server.broadcast(j.dump());
+          server.broadcast(api.catalog_message());
+        });
+        return;
+      }
       if (cmd == "editor.input") {
         host::EditorInput in;
         in.type = m.get("type").as_string();
@@ -786,7 +848,17 @@ int run_app(Edition edition, int argc, char** argv) {
         return;
       }
       server.broadcast(api.meters_message());
-      if (++status_tick % 20 == 0) server.broadcast(status_message());
+      if (++status_tick % 20 == 0) {
+        server.broadcast(status_message());
+        if (lat_running) {
+          Json j = Json::object();
+          j["type"] = "latency_progress";
+          j["running"] = true;
+          j["done"] = lat_done.load();
+          j["total"] = lat_total.load();
+          server.broadcast(j.dump());
+        }
+      }
     };
     std::string err;
     if (!server.start(http_bind, uint16_t(conf.http_port), cb, 50, err)) {
@@ -872,6 +944,8 @@ int run_app(Edition edition, int argc, char** argv) {
     return true;
   }, gui, [&] { if (app_windows) start_app_ui(hooks); }, app_windows);
   if (app_windows) stop_app_ui();
+  lat_cancel = true;
+  if (lat_thread.joinable()) lat_thread.join();
   server.stop();
   stop_audio();
   midi.close();
