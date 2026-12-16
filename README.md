@@ -207,8 +207,33 @@ La primera vez, macOS pide permiso de **Grabación de pantalla** para `aes67-dsp
 alternativa que no muestra bien los plugins que dibujan con OpenGL o Metal.
 `--no-gui` desactiva todo esto (útil para correr por SSH).
 
+### Placas de audio (USB) y versiones DSP Server / DSP Local
+
+Además de AES67, el audio puede entrar y salir por cualquier placa de Core Audio (USB,
+Thunderbolt, la de la Mac o un dispositivo agregado). Se elige en **Audio y MIDI** (botón arriba a
+la derecha de la UI web), o por línea de comandos:
+
+```
+./build/aes67-dsp --list-devices
+./build/aes67-dsp --audio coreaudio --device "Babyface" --sample-rate 48000 --buffer 64
+```
+
+La entrada N de la placa se elige en el selector de cada canal y el canal N sale por la salida N.
+La configuración se guarda en `~/Library/Application Support/DSP AES67/config.json`; al aplicarla
+el programa se reinicia solo y los canales y plugins quedan como estaban.
+
+En macOS también se compilan dos apps en `build/`:
+
+- **DSP Server.app**: no carga el mixer en la Mac. Solo muestra una ventanita para elegir audio
+  y MIDI, con el estado y la dirección del control web. Todo lo demás se hace desde el navegador.
+- **DSP Local.app**: el mismo motor con el mixer en una ventana propia. Se puede usar desde el
+  navegador al mismo tiempo.
+
+La primera vez macOS pide permiso de micrófono para leer las entradas de la placa. MIDI: por
+ahora se elige la entrada y se ve la actividad; asignar controles viene después.
+
 ## Próximas fases
 
 5. Pruebas de horas sin clicks y medición de latencia real con la CL5.
-6. Placas USB (Core Audio) además de AES67, y dos versiones: DSP Server y DSP Local.
+6. Asignar controles MIDI y ruteo de salidas para placas con pocas salidas.
 7. Canales estéreo.

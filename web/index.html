@@ -524,7 +524,7 @@ function showAudio(m) {
   const sel = (opts, value) => {
     const s = document.createElement('select');
     opts.forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; s.appendChild(o); });
-    s.value = value; if (s.value !== value && opts.length) s.value = opts[0][0];
+    s.value = value; if ((s.selectedIndex < 0 || s.value !== value) && opts.length) s.value = opts[0][0];
     return s;
   };
   const txt = (value, ph) => { const i = document.createElement('input'); i.value = value; i.placeholder = ph || ''; return i; };
