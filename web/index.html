@@ -135,6 +135,7 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .viewer .stage { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; overflow: auto; outline: none; }
 .viewer img { max-width: 100%; max-height: 100%; touch-action: none; user-select: none; -webkit-user-drag: none; cursor: default; background: #222; }
 .viewer .wait { color: #ddd; font-size: 13px; }
+.sttag { display: block; width: max-content; margin-bottom: 1px; font-size: 8px; line-height: 10px; font-weight: 700; padding: 1px 2px; background: var(--dark); color: #fff; }
 .slot .lat { flex: 0 0 auto; font-size: 9px; color: #444; font-variant-numeric: tabular-nums; }
 .slot .ld { flex: 0 0 14px; height: 14px; border: 1px solid var(--dark); background: var(--lv0); }
 .slot.off { background: var(--btn-off); color: #555; }
@@ -335,6 +336,7 @@ function render() {
         b.innerHTML = '<span class="nm"></span><span class="lat"></span><span class="ld"></span>';
         b.querySelector('.nm').textContent = p.name;
         if (p.latency) b.querySelector('.lat').textContent = p.latency;
+        if (s.stereo_from === j) { const t = document.createElement('span'); t.className = 'sttag'; t.textContent = 'M→ST'; t.title = 'Acá el canal pasa de mono a estéreo'; b.querySelector('.nm').prepend(t); }
         b.title = p.name + (p.gui && state.info && state.info.editor ? ' · tocá para abrir su interfaz' : ' · tocá para ver sus parámetros') + (p.latency ? ' · latencia ' + (p.latency / state.sample_rate * 1000).toFixed(2) + ' ms' : '');
         e.loads[j] = { node: b.querySelector('.ld'), lat: p.latency, off };
         let timer = null, long = false;
@@ -376,7 +378,7 @@ function render() {
     const st = document.createElement('button');
     st.className = 'stbtn' + (s.stereo ? ' on' : ''); st.textContent = 'ST';
     st.setAttribute('aria-pressed', String(!!s.stereo));
-    st.title = s.stereo ? 'Canal estéreo: tocá para volver a mono' : 'Pasar el canal a estéreo (la entrada mono se abre a L y R)';
+    st.title = s.stereo ? 'Estéreo desde el slot ' + (s.stereo_from + 1) + ': tocá para volver a mono' : 'Pasar todo el canal a estéreo. Para que sea estéreo desde un plugin (por ejemplo una reverb), mantené apretado ese plugin y elegí "Mono → estéreo desde este plugin"';
     st.onclick = () => { st.disabled = true; st.textContent = '…'; send({ cmd: 'strip.set', strip: i, stereo: !s.stereo }); };
     orow.appendChild(st); orow.appendChild(outSel(s.output, s.stereo ? 'Salida L' : 'Salida', 'output'));
     co.appendChild(orow);
@@ -510,6 +512,9 @@ function slotMenu(i, j, x, y) {
   item('Parámetros…', () => openParams(i, j));
   if (state.info && state.info.editor) item('Ver la interfaz del plugin', () => openViewer(i, j));
   item(p.bypass ? 'Activar' : 'Bypass', () => send({ cmd: 'slot.bypass', strip: i, slot: j, value: !p.bypass }));
+  const sf = state.strips[i].stereo_from;
+  if (j !== state.pitch_slot && sf !== j) item('Mono → estéreo desde este plugin', () => send({ cmd: 'strip.set', strip: i, stereo_from: j }));
+  if (sf >= 0) item('Volver el canal a mono', () => send({ cmd: 'strip.set', strip: i, stereo_from: -1 }));
   if (j !== state.pitch_slot && j > 0) item('Subir', () => send({ cmd: 'slot.move', strip: i, from: j, to: j - 1 }));
   if (j !== state.pitch_slot && j < state.slots - 1) item('Bajar', () => send({ cmd: 'slot.move', strip: i, from: j, to: j + 1 }));
   item('Reemplazar…', () => pickPlugin(i, j, null));

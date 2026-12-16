@@ -98,6 +98,11 @@ uint32_t Mixer::strip_latency(const StripModel& s) const {
   return l;
 }
 
+namespace {
+// Canales con los que trabaja un slot cuando el canal es estéreo desde `from`.
+int slot_channels(int from, int slot) { return from >= 0 && slot != kPitchSlot && slot >= from ? 2 : 1; }
+}  // namespace
+
 void Mixer::publish() {
   // Compensación por grupo: todos los canales del grupo salen con la latencia del más lento.
   std::array<uint32_t, kGroups + 1> group_max{};
@@ -124,9 +129,11 @@ void Mixer::publish() {
     for (int j = 0; j < kAllSlots; ++j) {
       g->strips[i].slots[size_t(j)].proc = model_[i].slots[size_t(j)].proc;
       g->strips[i].slots[size_t(j)].byp = model_[i].slots[size_t(j)].byp;
+      g->strips[i].slots[size_t(j)].ch = model_[i].slots[size_t(j)].ch;
     }
     g->strips[i].comp = model_[i].comp;
     g->strips[i].channels = model_[i].channels;
+    g->strips[i].stereo_from = model_[i].stereo_from;
   }
   Graph* old = graph_.exchange(g);
   // Esperar a que el hilo de audio suelte el grafo viejo antes de borrarlo.
@@ -144,7 +151,7 @@ bool Mixer::insert(int strip, int slot, const std::string& plugin_id, std::strin
   int ch = 1;
   {
     std::lock_guard<std::mutex> lk(mutex_);
-    ch = model_[size_t(strip)].channels;
+    ch = slot_channels(model_[size_t(strip)].stereo_from, slot);
     const auto it = std::find_if(catalog_.begin(), catalog_.end(),
                                  [&](const CatalogEntry& e) { return e.id == plugin_id; });
     if (it == catalog_.end()) {
@@ -169,11 +176,12 @@ bool Mixer::insert(int strip, int slot, const std::string& plugin_id, std::strin
     byp->prepare(rate_, max_frames_, ch, e);
   }
   std::lock_guard<std::mutex> lk(mutex_);
-  if (model_[size_t(strip)].channels != ch) {
+  if (slot_channels(model_[size_t(strip)].stereo_from, slot) != ch) {
     error = "el canal cambió entre mono y estéreo mientras se cargaba el plugin";
     return false;
   }
   auto& sm = model_[size_t(strip)].slots[size_t(slot)];
+  sm.ch = ch;
   sm.id = entry.id;
   sm.name = entry.name;
   sm.proc = std::shared_ptr<host::Processor>(std::move(p));
@@ -205,17 +213,26 @@ bool Mixer::move(int strip, int from, int to, std::string& error) {
     error = "el slot de pitch no se puede intercambiar con los demás";
     return false;
   }
+  int sf = -1;
+  {
   std::lock_guard<std::mutex> lk(mutex_);
   auto& slots = model_[size_t(strip)].slots;
   auto& ctl = ctl_[size_t(strip)].slots;
   std::swap(slots[size_t(from)], slots[size_t(to)]);
+  // El punto donde el canal pasa a estéreo viaja con el plugin que lo convierte.
+  auto& msf = model_[size_t(strip)].stereo_from;
+  if (msf == from) msf = to;
+  else if (msf == to && slots[size_t(from)].proc) msf = from;
+  sf = msf;
   const bool a = ctl[size_t(from)].bypass.load(), b = ctl[size_t(to)].bypass.load();
   ctl[size_t(from)].bypass = b;
   ctl[size_t(to)].bypass = a;
   std::swap(ctl[size_t(from)].load, ctl[size_t(to)].load);
   for (auto i : {from, to}) ctl[size_t(i)].last_ns = ctl[size_t(i)].ns.load();
   publish();
-  return true;
+  }
+  // Si un plugin cruzó entre la parte mono y la estéreo, se recarga con sus canales nuevos.
+  return set_stereo_from(strip, sf, error);
 }
 
 bool Mixer::set_slot_bypass(int strip, int slot, bool v, std::string& error) {
@@ -273,7 +290,21 @@ bool Mixer::set_output_r(int strip, int output, std::string& error) {
 
 bool Mixer::set_stereo(int strip, bool stereo, std::string& error) {
   if (!check(strip, -1, error)) return false;
-  const int ch = stereo ? 2 : 1;
+  int cur;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    cur = model_[size_t(strip)].stereo_from;
+  }
+  if (stereo == (cur >= 0)) return true;
+  return set_stereo_from(strip, stereo ? 0 : -1, error);
+}
+
+bool Mixer::set_stereo_from(int strip, int from, std::string& error) {
+  if (!check(strip, -1, error)) return false;
+  if (from < -1 || from >= kSlots) {
+    error = "slot inválido para pasar a estéreo";
+    return false;
+  }
   struct Old {
     CatalogEntry entry;
     std::shared_ptr<host::Processor> proc;
@@ -283,10 +314,9 @@ bool Mixer::set_stereo(int strip, bool stereo, std::string& error) {
   {
     std::lock_guard<std::mutex> lk(mutex_);
     auto& m = model_[size_t(strip)];
-    if (m.channels == ch) return true;
     for (int j = 0; j < kAllSlots; ++j) {
       const auto& sl = m.slots[size_t(j)];
-      if (!sl.proc) continue;
+      if (!sl.proc || sl.ch == slot_channels(from, j)) continue;
       const auto it = std::find_if(catalog_.begin(), catalog_.end(),
                                    [&](const CatalogEntry& e) { return e.id == sl.id; });
       old[size_t(j)].entry = it != catalog_.end() ? *it : CatalogEntry{sl.id, sl.name, "", {}, {}};
@@ -299,16 +329,22 @@ bool Mixer::set_stereo(int strip, bool stereo, std::string& error) {
   for (int j = 0; j < kAllSlots; ++j) {
     const auto& o = old[size_t(j)];
     if (!o.proc) continue;
+    const int ch = slot_channels(from, j);
     std::string e;
     std::unique_ptr<host::Processor> p = factory(o.entry, ch, e);
     if (!p || !p->prepare(rate_, max_frames_, ch, e)) {
-      error = o.entry.name + ": " + (e.empty() ? "no se pudo cargar en " + std::string(stereo ? "estéreo" : "mono") : e);
+      error = o.entry.name + ": " + (e.empty() ? "no se pudo cargar en " + std::string(ch == 2 ? "estéreo" : "mono") : e);
       return false;
     }
-    for (const auto& pi : o.proc->params()) p->set_param(pi.id, o.proc->get_param(pi.id));
+    // Mismo ajuste: estado completo si el plugin lo da, si no, los parámetros.
+    std::string blob;
+    if (!(o.proc->get_state(blob) && p->set_state(blob))) {
+      for (const auto& pi : o.proc->params()) p->set_param(pi.id, o.proc->get_param(pi.id));
+    }
     auto& f = fresh[size_t(j)];
     f.id = o.entry.id;
     f.name = o.entry.name;
+    f.ch = ch;
     if (p->latency_samples() > 0) {
       f.byp = std::make_shared<host::DelayProcessor>(p->latency_samples());
       f.byp->prepare(rate_, max_frames_, ch, e);
@@ -318,15 +354,20 @@ bool Mixer::set_stereo(int strip, bool stereo, std::string& error) {
   std::lock_guard<std::mutex> lk(mutex_);
   auto& m = model_[size_t(strip)];
   for (int j = 0; j < kAllSlots; ++j) {
-    // Si mientras tanto cambiaron los slots, se respeta lo nuevo (vacío queda vacío).
-    if (m.slots[size_t(j)].proc && m.slots[size_t(j)].proc == old[size_t(j)].proc) m.slots[size_t(j)] = fresh[size_t(j)];
-    else if (m.slots[size_t(j)].proc) m.slots[size_t(j)] = SlotModel{};
+    if (!old[size_t(j)].proc) continue;
+    // Si mientras tanto cambió el slot, se respeta lo nuevo (si quedó con otros canales, se saca).
+    if (m.slots[size_t(j)].proc == old[size_t(j)].proc) m.slots[size_t(j)] = fresh[size_t(j)];
+    else if (m.slots[size_t(j)].proc && m.slots[size_t(j)].ch != slot_channels(from, j)) m.slots[size_t(j)] = SlotModel{};
   }
-  m.channels = ch;
-  m.comp.reset();  // se rearma con la cantidad de canales nueva
-  m.comp_samples = 0;
+  const int ch = from >= 0 ? 2 : 1;
+  m.stereo_from = from;
+  if (m.channels != ch) {
+    m.channels = ch;
+    m.comp.reset();  // se rearma con la cantidad de canales nueva
+    m.comp_samples = 0;
+  }
   auto& c = ctl_[size_t(strip)];
-  if (stereo && c.output_r.load() < 0) {
+  if (ch == 2 && c.output_r.load() < 0) {
     const int o = c.output.load();
     c.output_r = (o >= 0 && o + 1 < outputs_) ? o + 1 : o;
   }
@@ -419,6 +460,7 @@ std::vector<StripInfo> Mixer::info() const {
     o.output = ctl_[i].output;
     o.output_r = ctl_[i].output_r;
     o.stereo = m.channels == 2;
+    o.stereo_from = m.stereo_from;
     o.mute = ctl_[i].mute;
     o.bypass = ctl_[i].bypass;
     o.latency = strip_latency(m);
@@ -496,20 +538,25 @@ void Mixer::process(const float* const* in, int in_channels, float* const* out, 
     }
     if (pk > c.in_peak.load(std::memory_order_relaxed)) c.in_peak.store(pk, std::memory_order_relaxed);
 
-    // Estéreo: la entrada mono se copia a los dos lados y los plugins abren la imagen.
-    if (ch == 2) std::copy(buf, buf + frames, buf_r);
+    // Estéreo desde un slot: ahí la señal mono se copia a los dos lados y desde ese plugin en
+    // adelante se trabaja en L/R.
+    const int sf = gs.stereo_from;
     float* io[2] = {buf, buf_r};
     const bool strip_byp = c.bypass.load(std::memory_order_relaxed);
     for (int k = 0; k < kAllSlots; ++k) {
       const int j = k == 0 ? kPitchSlot : k - 1;  // primero la afinación, después los slots 1..8
+      if (j == sf) std::copy(buf, buf + frames, buf_r);
       auto& sl = gs.slots[size_t(j)];
       if (!sl.proc) continue;
+      // (justo después de mover un plugin entre la parte mono y la estéreo, hasta que se
+      // recarga, trabaja con los canales con los que fue preparado)
+      const int sch = std::min(slot_channels(sf, j), sl.ch);
       if (strip_byp || c.slots[size_t(j)].bypass.load(std::memory_order_relaxed)) {
-        if (sl.byp) sl.byp->process(io, ch, frames);
+        if (sl.byp) sl.byp->process(io, sch, frames);
         continue;
       }
       const auto t0 = std::chrono::steady_clock::now();
-      sl.proc->process(io, ch, frames);
+      sl.proc->process(io, sch, frames);
       const auto t1 = std::chrono::steady_clock::now();
       c.slots[size_t(j)].ns.fetch_add(
           uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),

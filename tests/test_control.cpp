@@ -243,6 +243,25 @@ void test_mixer() {
   CHECK(std::fabs(out[0]) < 1e-6f);
   CHECK(m.remove(3, 0, err));
 
+  // Estéreo desde un slot: antes sigue mono (no se recarga), desde ahí en estéreo.
+  CHECK(m.insert(3, 0, "x:double", err));
+  CHECK(m.insert(3, 2, "x:double", err));
+  const auto p0 = m.processor(3, 0), p2 = m.processor(3, 2);
+  CHECK(m.set_stereo_from(3, 2, err));
+  CHECK(m.info()[3].stereo && m.info()[3].stereo_from == 2);
+  CHECK(m.processor(3, 0) == p0 && m.processor(3, 2) != p2);
+  out = run_block(m, 4, 4, 3, 0.25f, 3);
+  CHECK(std::fabs(out[0] - 1.0f) < 1e-6f);
+  out = run_block(m, 4, 4, 3, 0.25f, 1);
+  CHECK(std::fabs(out[0] - 1.0f) < 1e-6f);
+  // El punto de conversión viaja con el plugin al moverlo.
+  CHECK(m.move(3, 2, 5, err));
+  CHECK(m.info()[3].stereo_from == 5 && m.info()[3].slots[5].used);
+  CHECK(!m.set_stereo_from(3, 9, err));
+  CHECK(m.set_stereo_from(3, -1, err));
+  CHECK(!m.info()[3].stereo && m.processor(3, 0) == p0);
+  CHECK(m.remove(3, 0, err) && m.remove(3, 5, err));
+
   // Plugin que duplica.
   CHECK(m.insert(1, 3, "x:double", err));
   out = run_block(m, 4, 4, 1, 0.25f, 1);

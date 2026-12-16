@@ -40,7 +40,8 @@ struct StripInfo {
   std::string name;
   int input = -1;      // canal de entrada (0-based), -1 = ninguno
   int output = -1;     // salida (0-based), -1 = ninguna. Varios canales a la misma salida se suman.
-  bool stereo = false; // la entrada mono se abre a L/R y los plugins trabajan en estéreo
+  bool stereo = false; // el canal sale en estéreo (L/R)
+  int stereo_from = -1; // slot (0..7) desde el que el canal es estéreo; antes es mono. -1 = mono
   int output_r = -1;   // salida del lado derecho (solo en estéreo)
   bool mute = false;
   bool bypass = false;
@@ -89,7 +90,11 @@ class Mixer {
   bool set_output_r(int strip, int output, std::string& error);
   // Pasa el canal a estéreo (o vuelve a mono): recarga sus plugins con 2 canales y les copia
   // los parámetros. Puede tardar (carga plugins); no corta el audio de los otros canales.
-  bool set_stereo(int strip, bool stereo, std::string& error);
+  bool set_stereo(int strip, bool stereo, std::string& error);  // = estéreo desde el slot 1, o mono
+  // Estéreo desde un slot: los plugins anteriores siguen en mono; en ese punto la señal mono se
+  // abre a L/R (el plugin de ese slot, p. ej. una reverb, la convierte en estéreo) y los de
+  // después trabajan en estéreo. -1 = todo mono. Recarga los plugins que cambian de canales.
+  bool set_stereo_from(int strip, int slot, std::string& error);
   bool set_name(int strip, const std::string& name, std::string& error);
   bool set_group(int strip, int group, std::string& error);
   bool params(int strip, int slot, std::vector<host::ParamInfo>& out, std::vector<float>& values,
@@ -111,12 +116,14 @@ class Mixer {
  private:
   struct SlotModel {
     std::string id, name;
+    int ch = 1;
     std::shared_ptr<host::Processor> proc;
     std::shared_ptr<host::DelayProcessor> byp;  // mantiene la latencia en bypass
   };
   struct StripModel {
     std::string name;
-    int channels = 1;
+    int channels = 1;      // canales a la salida
+    int stereo_from = -1;  // ver set_stereo_from
     int group = 0;
     std::array<SlotModel, kAllSlots> slots;
     std::shared_ptr<host::DelayProcessor> comp;
@@ -140,11 +147,13 @@ class Mixer {
   };
   struct Graph {
     struct Slot {
+      int ch = 1;  // canales con los que se preparó el plugin
       std::shared_ptr<host::Processor> proc;
       std::shared_ptr<host::DelayProcessor> byp;
     };
     struct Strip {
       int channels = 1;
+      int stereo_from = -1;
       std::array<Slot, kAllSlots> slots;
       std::shared_ptr<host::DelayProcessor> comp;
     };
