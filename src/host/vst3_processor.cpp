@@ -362,6 +362,7 @@ class Vst3Impl : public Processor {
       p.min = 0;
       p.max = 1;
       p.def = float(pi.defaultNormalizedValue);
+      p.steps = int(pi.stepCount);  // VST3: 0 continuo, 1 on/off, N = N+1 posiciones
       out.push_back(std::move(p));
     }
     return out;

@@ -80,6 +80,7 @@ class MixerApi {
  private:
   util::Json strips_json() const;
   util::Json key_json() const;
+  util::Json param_choices(int strip, int slot, const host::ParamInfo& p) const;
   util::Json apply_key_to(int strip);  // {strip, plugin, ok, detail}; null si no hay plugin
   util::Json apply_key_all();
   util::Json file_json() const;                      // estado + escenas, como se guarda

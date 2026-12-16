@@ -245,6 +245,19 @@ escala ("Scale") y el valor cuyo texto coincide ("C#", "Db", "Minor"...). Abajo 
 cuáles funcionó. La tonalidad se guarda en las escenas (cada canción puede tener la suya) y un
 afinador nuevo la toma al cargarse. En modo demo hay un "Demo Tune" para probarlo.
 
+## Panel propio y parámetros por pasos
+
+- Los parámetros discretos (selectores, on/off, perillas con posiciones fijas) se muestran como
+  botones o como perillas que saltan de posición en posición, nunca como slider continuo. El motor
+  los detecta por lo que declara el plugin (`stepCount` en VST3; Indexed, Boolean o lista de
+  nombres en AU) y, si no declara nada, probando el recorrido: si el texto muestra pocas
+  posiciones distintas ("Off"/"On", "Bell"/"Shelf"), es discreto.
+- Paneles propios por plugin, con la misma distribución que el original: por ahora **SSLChannel**
+  (filtros, compresor, expander/gate, EQ de 4 bandas y salida). Cada control busca su parámetro
+  por nombre; lo que no encuentra lugar aparece en "Otros", así no falta nada.
+- Tocar el plugin sigue abriendo la interfaz original; el botón **Panel** de arriba lleva al panel
+  propio (o a la lista, en "Todos los parámetros"). `--demo` trae "Demo SSLChannel" para probarlo.
+
 ## Archivos de show
 
 Arriba a la izquierda, **SHOW** muestra el show abierto (con • si tiene cambios sin guardar).

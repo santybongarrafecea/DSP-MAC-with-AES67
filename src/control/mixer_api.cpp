@@ -283,6 +283,60 @@ bool MixerApi::apply(const Json& snap, std::string& error) {
   return first_error.empty();
 }
 
+// Los valores fijos de un parámetro discreto, con su texto: [{value, label}]. Vacío si es
+// continuo. Si el plugin no declara pasos, se prueba el rango: cuando todo el recorrido muestra
+// pocos textos distintos (p. ej. "Off"/"On", "Bell"/"Shelf"), también es discreto.
+Json MixerApi::param_choices(int strip, int slot, const host::ParamInfo& p) const {
+  Json out = Json::array();
+  const float lo = p.min, hi = p.max;
+  if (!(hi > lo)) return out;
+  if (p.steps >= 1 && p.steps <= 64) {
+    for (int k = 0; k <= p.steps; ++k) {
+      const float v = lo + (hi - lo) * float(k) / float(p.steps);
+      std::string t = mixer_.param_text(strip, slot, p.id, v);
+      if (t.empty()) {
+        if (p.steps == 1 && p.unit.empty()) t = k ? "On" : "Off";
+        else {
+          char b[32];
+          std::snprintf(b, sizeof b, "%g%s%s", double(v), p.unit.empty() ? "" : " ", p.unit.c_str());
+          t = b;
+        }
+      }
+      Json c = Json::object();
+      c["value"] = v;
+      c["label"] = t;
+      out.push_back(c);
+    }
+    return out;
+  }
+  if (p.steps > 64) return out;
+  // Sondeo: 41 puntos del recorrido.
+  constexpr int kN = 41;
+  std::vector<std::string> texts(kN);
+  for (int i = 0; i < kN; ++i) {
+    texts[size_t(i)] = mixer_.param_text(strip, slot, p.id, lo + (hi - lo) * float(i) / float(kN - 1));
+    if (texts[size_t(i)].empty()) return out;
+  }
+  // Tramos con el mismo texto; si hay pocos, cada tramo es una posición (valor en su centro,
+  // o en la punta si el tramo toca un extremo, para que "Off" sea el mínimo exacto).
+  int runs = 1;
+  for (int i = 1; i < kN; ++i) runs += texts[size_t(i)] != texts[size_t(i - 1)];
+  if (runs < 2 || runs > 8) return out;
+  int start = 0;
+  for (int i = 1; i <= kN; ++i) {
+    if (i == kN || texts[size_t(i)] != texts[size_t(start)]) {
+      const int end = i - 1;
+      float pos = start == 0 ? 0.0f : end == kN - 1 ? 1.0f : (float(start) + float(end)) / 2.0f / float(kN - 1);
+      Json c = Json::object();
+      c["value"] = lo + (hi - lo) * pos;
+      c["label"] = texts[size_t(start)];
+      out.push_back(c);
+      start = i;
+    }
+  }
+  return out;
+}
+
 Json MixerApi::key_json() const {
   Json k = Json::object();
   k["set"] = key_set_;
@@ -631,6 +685,10 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
       p["unit"] = ps[k].unit;
       p["value"] = vals[k];
       p["text"] = mixer_.param_text(strip, slot, ps[k].id, vals[k]);
+      // Posiciones fijas (para botones y perillas por pasos en vez de un slider continuo).
+      Json ch = param_choices(strip, slot, ps[k]);
+      p["steps"] = ch.size() ? int(ch.size()) - 1 : 0;
+      if (ch.size()) p["choices"] = ch;
       arr.push_back(p);
     }
     j["params"] = arr;

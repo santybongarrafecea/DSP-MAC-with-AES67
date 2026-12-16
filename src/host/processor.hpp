@@ -14,6 +14,9 @@ struct ParamInfo {
   std::string name;
   float min = 0, max = 1, def = 0;
   std::string unit;
+  // Cantidad de pasos (posiciones - 1) si el parámetro es discreto: un selector, un botón
+  // on/off o una perilla con posiciones fijas. 0 = continuo.
+  int steps = 0;
 };
 
 // Para abrir la ventana propia del plugin (ver host/editor.hpp).

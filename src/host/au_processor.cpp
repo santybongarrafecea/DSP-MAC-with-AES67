@@ -232,6 +232,20 @@ std::vector<ParamInfo> AuProcessor::params() const {
       case kAudioUnitParameterUnit_Ratio: p.unit = ":1"; break;
       default: break;
     }
+    // Discreto: índices (selectores), on/off, o un parámetro con lista de nombres de valores.
+    if (info.unit == kAudioUnitParameterUnit_Indexed || info.unit == kAudioUnitParameterUnit_Boolean) {
+      p.steps = std::max(1, int(std::lround(info.maxValue - info.minValue)));
+    } else {
+      CFArrayRef names = nullptr;
+      UInt32 nsz = sizeof names;
+      if (AudioUnitGetProperty(au_, kAudioUnitProperty_ParameterValueStrings, kAudioUnitScope_Global, id, &names,
+                               &nsz) == noErr &&
+          names) {
+        const CFIndex n = CFArrayGetCount(names);
+        if (n >= 2) p.steps = int(n - 1);
+        CFRelease(names);
+      }
+    }
     if (info.flags & kAudioUnitParameterFlag_IsReadable) out.push_back(p);
   }
   return out;

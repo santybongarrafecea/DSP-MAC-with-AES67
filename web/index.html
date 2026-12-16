@@ -90,6 +90,33 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .params .row .val { text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; }
 .params .row input[type=range] { grid-column: 1 / -1; width: 100%; height: 28px; accent-color: #555; }
 .dialog.params { width: min(520px, 96vw); }
+.params .row .seg { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 3px; }
+.seg button { flex: 1 1 0; min-width: 44px; min-height: 30px; padding: 2px 6px; border: 1px solid var(--line); background: var(--btn); font-size: 11px; }
+.seg button.on { background: var(--accent); font-weight: 700; }
+.params .row .stepval { display: flex; gap: 4px; grid-column: 1 / -1; }
+.dialog.params.panel { width: min(1100px, 98vw); max-height: 92vh; }
+.dialog.params .tabs { display: flex; gap: 4px; padding: 6px 12px 0; }
+.dialog.params .tabs button { min-height: 28px; padding: 0 10px; border: 1px solid var(--line); background: var(--btn); font-size: 11px; }
+.dialog.params .tabs button.on { background: var(--accent); font-weight: 700; }
+.pnl { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px 12px; overflow: auto; align-items: flex-start; }
+.pnl .psec { border: 1px solid var(--line); background: #c6c6c6; padding: 6px 8px 8px; }
+.pnl .psec > h3 { margin: 0 0 6px; font-size: 11px; letter-spacing: .08em; }
+.pnl .pg { display: flex; flex-wrap: wrap; gap: 6px 4px; align-items: flex-start; padding: 4px 0; border-top: 1px solid #aaa; }
+.pnl .pg:first-of-type { border-top: 0; }
+.pnl .pg > .gt { width: 100%; font-size: 10px; font-weight: 700; color: #333; }
+.knob { width: 64px; display: flex; flex-direction: column; align-items: center; gap: 2px; touch-action: none; user-select: none; }
+.knob .kl { font-size: 10px; font-weight: 700; text-align: center; line-height: 1.1; min-height: 11px; }
+.knob svg { width: 46px; height: 46px; cursor: ns-resize; }
+.knob .kv { font-size: 10px; font-variant-numeric: tabular-nums; text-align: center; min-height: 12px; white-space: nowrap; }
+.knob .ticks { fill: #333; }
+.ptog { width: 64px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.ptog .kl { font-size: 10px; font-weight: 700; text-align: center; }
+.ptog button { width: 58px; min-height: 30px; border: 1px solid var(--line); background: var(--btn); font-size: 11px; }
+.ptog button.on { background: var(--accent); font-weight: 700; }
+.pseg { display: flex; flex-direction: column; gap: 2px; }
+.pseg .kl { font-size: 10px; font-weight: 700; }
+.dialog.params [hidden] { display: none !important; }
+.pnl .missing { font-size: 10px; color: #555; width: 100%; }
 .dialog.audio { width: min(480px, 96vw); }
 .dialog.audio .form { padding: 10px 12px 12px; overflow: auto; display: grid; grid-template-columns: 110px 1fr; gap: 8px 10px; align-items: center; }
 .dialog.audio .form label { font-size: 12px; font-weight: 600; }
@@ -534,7 +561,8 @@ function openParams(i, j) {
   paramView = { strip: i, slot: j, rows: new Map() };
   const ov = document.createElement('div'); ov.className = 'overlay';
   ov.innerHTML = '<div class="dialog params" role="dialog" aria-label="Parámetros del plugin"><h2></h2>' +
-    '<input class="search" placeholder="Buscar parámetro" aria-label="Buscar parámetro"><div class="list">Cargando parámetros…</div>' +
+    '<div class="tabs" hidden><button data-t="panel">Panel</button><button data-t="list">Todos los parámetros</button></div>' +
+    '<input class="search" placeholder="Buscar parámetro" aria-label="Buscar parámetro"><div class="list">Cargando parámetros…</div><div class="pnl" hidden></div>' +
     '<div class="actions"><button class="hbtn" data-a="mac">Abrir en la Mac</button><button class="hbtn" data-a="view">Ver la interfaz acá</button><button class="hbtn" data-a="close">Cerrar</button></div></div>';
   const p = state.strips[i].slots[j];
   const ed = state.info && state.info.editor;
@@ -552,13 +580,174 @@ function openParams(i, j) {
 function fmtValue(p, v) {
   if (p.text) return p.text;
   const n = Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2);
-  return n + (p.unit ? ' ' + p.unit : '');
+  return n + (p.unit ? (p.unit[0] === ':' ? '' : ' ') + p.unit : '');
+}
+
+// Envío limitado a ~30 cambios por segundo mientras se arrastra.
+function paramSender(strip, slot, id) {
+  let last = 0, pending = null, val = 0;
+  const push = () => { pending = null; last = performance.now(); send({ cmd: 'slot.param', strip, slot, id, value: val }); };
+  return (v) => { val = v; if (performance.now() - last > 33) push(); else if (!pending) pending = setTimeout(push, 33); };
+}
+function nearestChoice(p, v) {
+  let best = 0;
+  p.choices.forEach((c, k) => { if (Math.abs(c.value - v) < Math.abs(p.choices[best].value - v)) best = k; });
+  return best;
+}
+
+// Controles: cada uno devuelve {el, set(value, text)}.
+function segControl(p, push) {
+  const seg = document.createElement('div'); seg.className = 'seg';
+  const btns = p.choices.map((c) => {
+    const b = document.createElement('button'); b.textContent = c.label; b.title = c.label;
+    b.onclick = () => { set(c.value); push(c.value); };
+    seg.appendChild(b); return b;
+  });
+  const set = (v) => { const k = nearestChoice(p, v); btns.forEach((b, j) => { b.className = j === k ? 'on' : ''; b.setAttribute('aria-pressed', String(j === k)); }); };
+  set(p.value);
+  return { el: seg, set };
+}
+function toggleControl(p, label, push) {
+  // Dos posiciones: un botón que alterna; muestra el texto de la posición actual.
+  const w = document.createElement('div'); w.className = 'ptog';
+  const l = document.createElement('div'); l.className = 'kl'; l.textContent = label;
+  const b = document.createElement('button');
+  let cur = nearestChoice(p, p.value);
+  const set = (v) => { cur = nearestChoice(p, v); b.textContent = p.choices[cur].label; b.className = cur ? 'on' : ''; b.setAttribute('aria-pressed', String(!!cur)); };
+  b.onclick = () => { const n = (cur + 1) % p.choices.length; set(p.choices[n].value); push(p.choices[n].value); };
+  b.title = p.name;
+  w.appendChild(l); w.appendChild(b); set(p.value);
+  return { el: w, set };
+}
+function knobControl(p, label, push) {
+  // Perilla: se arrastra para arriba o abajo (Shift = fino), doble clic = valor por defecto.
+  // Si el parámetro va por pasos, salta de posición en posición y marca cada una.
+  const w = document.createElement('div'); w.className = 'knob';
+  const stepped = !!(p.choices && p.choices.length > 1);
+  const n = stepped ? p.choices.length : 0;
+  const logf = !stepped && p.unit === 'Hz' && p.min > 0;
+  const toNorm = (v) => stepped ? nearestChoice(p, v) / (n - 1)
+    : logf ? Math.log(v / p.min) / Math.log(p.max / p.min) : (v - p.min) / (p.max - p.min || 1);
+  const fromNorm = (x) => {
+    x = Math.min(1, Math.max(0, x));
+    if (stepped) return p.choices[Math.round(x * (n - 1))].value;
+    return logf ? p.min * Math.pow(p.max / p.min, x) : p.min + x * (p.max - p.min);
+  };
+  const A0 = -135, A1 = 135;
+  let ticks = '';
+  if (stepped) for (let k = 0; k < n; k++) {
+    const a = (A0 + (A1 - A0) * k / (n - 1)) * Math.PI / 180;
+    ticks += '<circle class="ticks" r="1.6" cx="' + (23 + 21 * Math.sin(a)).toFixed(1) + '" cy="' + (23 - 21 * Math.cos(a)).toFixed(1) + '"/>';
+  }
+  w.innerHTML = '<div class="kl"></div><svg viewBox="0 0 46 46" role="slider" tabindex="0">' + ticks +
+    '<circle cx="23" cy="23" r="16" fill="#e4e4e4" stroke="#444" stroke-width="1.5"/>' +
+    '<line x1="23" y1="23" x2="23" y2="9" stroke="#222" stroke-width="3" stroke-linecap="round"/></svg><div class="kv"></div>';
+  w.querySelector('.kl').textContent = label;
+  const svg = w.querySelector('svg'), line = svg.querySelector('line'), kv = w.querySelector('.kv');
+  svg.setAttribute('aria-label', p.name);
+  let norm = toNorm(p.value);
+  const draw = (text) => {
+    line.setAttribute('transform', 'rotate(' + (A0 + (A1 - A0) * norm) + ' 23 23)');
+    if (text !== undefined) kv.textContent = text;
+    svg.setAttribute('aria-valuetext', kv.textContent);
+  };
+  const local = (v) => stepped ? p.choices[nearestChoice(p, v)].label : fmtValue({ unit: p.unit }, v);
+  const set = (v, text) => { if (!drag) norm = toNorm(v); draw(text || local(v)); };
+  let drag = null;
+  const apply = (x) => {
+    const v = fromNorm(x);
+    const nn = toNorm(v);
+    if (stepped && nn === norm) return;
+    norm = stepped ? nn : Math.min(1, Math.max(0, x));
+    draw(local(v)); push(v);
+  };
+  svg.onpointerdown = (e) => { svg.setPointerCapture(e.pointerId); drag = { y: e.clientY, n: norm }; e.preventDefault(); };
+  svg.onpointermove = (e) => {
+    if (!drag) return;
+    const range = (stepped ? Math.max(90, n * 18) : 180) * (e.shiftKey ? 4 : 1);
+    apply(drag.n + (drag.y - e.clientY) / range);
+  };
+  svg.onpointerup = svg.onpointercancel = () => { drag = null; };
+  svg.ondblclick = () => { norm = toNorm(p.default); apply(norm); };
+  svg.onwheel = (e) => { e.preventDefault(); apply(norm + (stepped ? Math.sign(-e.deltaY) / (n - 1) : -e.deltaY / 1500)); };
+  svg.onkeydown = (e) => {
+    const d = stepped ? 1 / (n - 1) : 0.01;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { apply(norm + d); e.preventDefault(); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') { apply(norm - d); e.preventDefault(); }
+  };
+  draw(p.text || local(p.value));
+  return { el: w, set };
+}
+// Control que mejor respeta el parámetro: botón (2 posiciones), botonera (pocas), perilla.
+function controlFor(p, label, push, inPanel) {
+  if (p.choices && p.choices.length === 2) return toggleControl(p, label, push);
+  if (p.choices && p.choices.length <= 4 && !inPanel) return segControl(p, push);
+  return knobControl(p, label, push);
+}
+
+// ---- Paneles propios por plugin ----
+// Cada control busca su parámetro por nombre (sin distinguir mayúsculas). Lo que no
+// encuentra un lugar va a "Otros", así nunca falta nada.
+const PANELS = [
+  {
+    match: /ssl\s*-?\s*(e|g)?\s*-?\s*channel|ssl.?ch/i,
+    title: 'SSL Channel',
+    sections: [
+      { t: 'FILTROS', groups: [{ c: [['HP', /^(hp|hpf|high ?pass)\b.*(fr|freq)?/i], ['LP', /^(lp|lpf|low ?pass)\b/i], ['SPLIT', /split/i]] }] },
+      { t: 'DINÁMICA', groups: [
+        { t: 'COMPRESOR', c: [['RATIO', /(cmp|comp).*ratio|^ratio/i], ['THRESH', /(cmp|comp).*thr/i], ['RELEASE', /(cmp|comp).*rel/i], ['FAST ATK', /(cmp|comp).*(fast|att|atk)/i]] },
+        { t: 'EXPANDER / GATE', c: [['RANGE', /(exp|gate|gt).*range|^range/i], ['THRESH', /(exp|gate|gt).*thr/i], ['RELEASE', /(exp|gate|gt).*rel/i], ['FAST ATK', /(exp|gate|gt).*(fast|att|atk)/i], ['GATE', /(exp|gt).*(gate|mode)|^gate$/i]] },
+        { c: [['DYN → SC', /dyn.*sc|sc.*dyn|eq.*sc/i], ['PRE DYN', /pre.?dyn|dyn.?pre|eq.*pre/i]] },
+      ] },
+      { t: 'EQ', groups: [
+        { t: 'HF', c: [['GAIN', /^hf.*gain/i], ['FREQ', /^hf.*(fr|freq)/i], ['BELL', /^hf.*bell/i]] },
+        { t: 'HMF', c: [['GAIN', /^hmf.*gain/i], ['FREQ', /^hmf.*(fr|freq)/i], ['Q', /^hmf.*q\b/i]] },
+        { t: 'LMF', c: [['GAIN', /^lmf.*gain/i], ['FREQ', /^lmf.*(fr|freq)/i], ['Q', /^lmf.*q\b/i]] },
+        { t: 'LF', c: [['GAIN', /^lf.*gain/i], ['FREQ', /^lf.*(fr|freq)/i], ['BELL', /^lf.*bell/i]] },
+      ] },
+      { t: 'SALIDA', groups: [{ c: [['GAIN', /^(gain|output|out|trim)\b/i], ['PHASE', /phase|polarity|ø/i], ['ANALOG', /analog/i]] }] },
+    ],
+  },
+];
+function panelFor(name) { return PANELS.find((pn) => pn.match.test(name || '')); }
+
+function renderPanel(m, host, panel) {
+  host.innerHTML = '';
+  const used = new Set();
+  const byRe = (re) => m.params.find((p) => !used.has(p.id) && re.test(p.name));
+  const add = (box, label, p) => {
+    used.add(p.id);
+    const c = controlFor(p, label, paramSender(m.strip, m.slot, p.id), true);
+    box.appendChild(c.el);
+    paramView.rows.set(p.id, Object.assign(paramView.rows.get(p.id) || {}, { panel: c, p }));
+  };
+  panel.sections.forEach((sec) => {
+    const sb = document.createElement('div'); sb.className = 'psec';
+    const h = document.createElement('h3'); h.textContent = sec.t; sb.appendChild(h);
+    sec.groups.forEach((g) => {
+      const gb = document.createElement('div'); gb.className = 'pg';
+      if (g.t) { const gt = document.createElement('div'); gt.className = 'gt'; gt.textContent = g.t; gb.appendChild(gt); }
+      g.c.forEach(([label, re]) => { const p = byRe(re); if (p) add(gb, label, p); });
+      if (gb.querySelector('.knob, .ptog')) sb.appendChild(gb);
+    });
+    if (sb.querySelector('.knob, .ptog')) host.appendChild(sb);
+  });
+  const rest = m.params.filter((p) => !used.has(p.id));
+  if (rest.length) {
+    const sb = document.createElement('div'); sb.className = 'psec';
+    sb.innerHTML = '<h3>OTROS</h3>';
+    const gb = document.createElement('div'); gb.className = 'pg'; sb.appendChild(gb);
+    rest.slice(0, 40).forEach((p) => add(gb, p.name, p));
+    if (rest.length > 40) { const d = document.createElement('div'); d.className = 'missing'; d.textContent = 'Y ' + (rest.length - 40) + ' más en "Todos los parámetros".'; sb.appendChild(d); }
+    host.appendChild(sb);
+  }
 }
 
 function showParams(m) {
   if (!paramView || m.strip !== paramView.strip || m.slot !== paramView.slot) return;
-  const ov = document.querySelector('.dialog.params'); if (!ov) return;
-  const list = ov.querySelector('.list'), search = ov.querySelector('.search');
+  const dlg = document.querySelector('.dialog.params'); if (!dlg) return;
+  const list = dlg.querySelector('.list'), search = dlg.querySelector('.search');
+  const pnl = dlg.querySelector('.pnl'), tabs = dlg.querySelector('.tabs');
   list.innerHTML = '';
   if (!m.params.length) { list.textContent = 'Este plugin no publica parámetros.'; return; }
   m.params.forEach((p) => {
@@ -566,30 +755,59 @@ function showParams(m) {
     const id = 'p-' + p.id;
     const lab = document.createElement('label'); lab.htmlFor = id; lab.textContent = p.name;
     const val = document.createElement('span'); val.className = 'val'; val.textContent = fmtValue(p, p.value);
-    const inp = document.createElement('input'); inp.type = 'range'; inp.id = id;
-    inp.min = String(p.min); inp.max = String(p.max); inp.step = String((p.max - p.min) / 1000 || 0.001);
-    inp.value = String(p.value);
-    let last = 0, pending = null;
-    const push = () => { pending = null; last = performance.now(); send({ cmd: 'slot.param', strip: m.strip, slot: m.slot, id: p.id, value: Number(inp.value) }); };
-    inp.oninput = () => {  // como mucho ~30 cambios por segundo
-      if (performance.now() - last > 33) push(); else if (!pending) pending = setTimeout(push, 33);
-    };
-    inp.ondblclick = () => { inp.value = String(p.default); push(); };
-    row.appendChild(lab); row.appendChild(val); row.appendChild(inp);
+    row.appendChild(lab); row.appendChild(val);
+    const push = paramSender(m.strip, m.slot, p.id);
+    let ctl = null;
+    if (p.choices && p.choices.length <= 8) {
+      // Pocas posiciones: botones, uno por posición.
+      ctl = segControl(p, push); row.appendChild(ctl.el);
+    } else if (p.choices) {
+      // Muchas posiciones: slider que salta de una a otra (nunca valores intermedios).
+      const inp = document.createElement('input'); inp.type = 'range'; inp.id = id;
+      inp.min = '0'; inp.max = String(p.choices.length - 1); inp.step = '1';
+      inp.value = String(nearestChoice(p, p.value));
+      inp.oninput = () => { const c = p.choices[Number(inp.value)]; val.textContent = c.label; push(c.value); };
+      ctl = { el: inp, set: (v) => { inp.value = String(nearestChoice(p, v)); } };
+      row.appendChild(inp);
+    } else {
+      const inp = document.createElement('input'); inp.type = 'range'; inp.id = id;
+      inp.min = String(p.min); inp.max = String(p.max); inp.step = String((p.max - p.min) / 1000 || 0.001);
+      inp.value = String(p.value);
+      inp.oninput = () => push(Number(inp.value));
+      inp.ondblclick = () => { inp.value = String(p.default); push(p.default); };
+      ctl = { el: inp, set: () => {} };
+      row.appendChild(inp);
+    }
     row.dataset.name = p.name.toLowerCase();
     list.appendChild(row);
-    paramView.rows.set(p.id, { val, p });
+    paramView.rows.set(p.id, { val, p, list: ctl });
   });
   search.oninput = () => {
     const q = search.value.toLowerCase();
     list.querySelectorAll('.row').forEach((r) => { r.style.display = !q || r.dataset.name.includes(q) ? '' : 'none'; });
   };
+  const panel = panelFor(m.name);
+  if (panel) {
+    renderPanel(m, pnl, panel);
+    tabs.hidden = false;
+    const show = (t) => {
+      dlg.classList.toggle('panel', t === 'panel');
+      pnl.hidden = t !== 'panel'; list.hidden = search.hidden = t === 'panel';
+      tabs.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.t === t));
+      localStorage.setItem('paramTab', t);
+    };
+    tabs.querySelectorAll('button').forEach((b) => { b.onclick = () => show(b.dataset.t); });
+    show(localStorage.getItem('paramTab') === 'list' ? 'list' : 'panel');
+  }
 }
 
 function updateParam(m) {
   if (!paramView || m.strip !== paramView.strip || m.slot !== paramView.slot) return;
   const r = paramView.rows.get(m.id); if (!r) return;
-  r.val.textContent = fmtValue({ text: m.text, unit: r.p.unit }, m.value);
+  r.p.value = m.value;
+  if (r.val) r.val.textContent = fmtValue({ text: m.text, unit: r.p.unit }, m.value);
+  if (r.list) r.list.set(m.value, m.text);
+  if (r.panel) r.panel.set(m.value, m.text);
 }
 
 // ---- Tonalidad global (plugins de afinación) ----
@@ -818,7 +1036,7 @@ function openViewer(i, j) {
   closeAll();
   const p = state.strips[i].slots[j];
   const ov = document.createElement('div'); ov.className = 'viewer';
-  ov.innerHTML = '<div class="vbar"><span class="t"></span><span class="hint">Shift+Esc o tocá afuera para cerrar</span><button class="pbtn">Parámetros</button><button class="x" aria-label="Cerrar la interfaz del plugin">✕ Cerrar</button></div>' +
+  ov.innerHTML = '<div class="vbar"><span class="t"></span><span class="hint">Shift+Esc o tocá afuera para cerrar</span><button class="pbtn">Panel</button><button class="x" aria-label="Cerrar la interfaz del plugin">✕ Cerrar</button></div>' +
     '<div class="stage" tabindex="0"><span class="wait">Abriendo la interfaz del plugin en la Mac…</span><img alt="" hidden></div>';
   ov.querySelector('.t').textContent = (p ? p.name : '') + ' · ' + state.strips[i].name;
   document.body.appendChild(ov);

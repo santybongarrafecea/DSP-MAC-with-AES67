@@ -93,9 +93,31 @@ class StateProc : public host::Processor {
   std::string hidden;
 };
 
+// Parámetros discretos: uno declarado (3 posiciones), uno que solo se nota por el texto
+// ("Off"/"On") y uno continuo.
+class StepProc : public host::Processor {
+ public:
+  std::string name() const override { return "Steps"; }
+  bool prepare(double, uint32_t, int, std::string&) override { return true; }
+  void process(float* const*, int, uint32_t) override {}
+  std::vector<host::ParamInfo> params() const override {
+    host::ParamInfo a{0, "Mode", 0, 2, 0, ""};
+    a.steps = 2;
+    return {a, {1, "Switch", 0, 1, 0, ""}, {2, "Level", -10, 10, 0, "dB"}};
+  }
+  bool set_param(uint32_t, float) override { return true; }
+  float get_param(uint32_t) const override { return 0; }
+  std::string param_text(uint32_t id, float v) const override {
+    if (id == 0) return v < 0.5f ? "A" : v < 1.5f ? "B" : "C";
+    if (id == 1) return v < 0.5f ? "Off" : "On";
+    return std::to_string(v);
+  }
+};
+
 void setup(mixer::Mixer& m) {
   m.set_catalog({{"x:tune", "Fake Tune", "Test", {}},
                  {"x:state", "State", "Test", {}},
+                 {"x:steps", "Steps", "Test", {}},
                  {"x:double", "Double", "Test", {}},
                  {"x:lat10", "Lat 10", "Test", {}},
                  {"x:lat30", "Lat 30", "Test", {}},
@@ -105,6 +127,7 @@ void setup(mixer::Mixer& m) {
     if (e.id == "x:double") return std::make_unique<FakeProc>(2.0f, 0);
     if (e.id == "x:tune") return std::make_unique<FakeTune>();
     if (e.id == "x:state") return std::make_unique<StateProc>();
+    if (e.id == "x:steps") return std::make_unique<StepProc>();
     if (e.id == "x:lat10") return std::make_unique<FakeProc>(1.0f, 10);
     if (e.id == "x:lat30") return std::make_unique<FakeProc>(1.0f, 30);
     err = "no se pudo cargar";
@@ -522,6 +545,22 @@ void test_key() {
   CHECK(api.state_message().find("\"pitch_slot\":8") != std::string::npos);
 }
 
+void test_steps() {
+  mixer::Mixer m(2, 2, 48000, 48);
+  setup(m);
+  control::MixerApi api(m);
+  bool changed = false;
+  std::string err;
+  CHECK(api.handle(R"({"cmd":"slot.insert","strip":0,"slot":0,"plugin":"x:steps"})", changed).empty());
+  Json r;
+  CHECK(Json::parse(api.handle(R"({"cmd":"slot.params","strip":0,"slot":0})", changed), r, err));
+  const auto& ps = r.get("params");
+  CHECK(ps[0].get("steps").as_int() == 2 && ps[0].get("choices")[2].get("label").as_string() == "C");
+  CHECK(ps[1].get("steps").as_int() == 1 && ps[1].get("choices")[0].get("value").as_number() == 0 &&
+        ps[1].get("choices")[1].get("label").as_string() == "On" && ps[1].get("choices")[1].get("value").as_number() == 1);
+  CHECK(ps[2].get("steps").as_int() == 0 && !ps[2].has("choices"));
+}
+
 void test_shows() {
   // base64 ida y vuelta con bytes binarios.
   std::string bin;
@@ -612,6 +651,7 @@ int main() {
   test_api();
   test_key();
   test_shows();
+  test_steps();
   test_server();
   TEST_MAIN_END();
 }
