@@ -177,6 +177,28 @@ std::string MixerApi::catalog_message() const {
   return j.dump();
 }
 
+// Un slot como se guarda: id, bypass, estado completo del plugin y parámetros.
+Json MixerApi::slot_json(int i, int j, const mixer::SlotInfo& sl) const {
+  Json so = Json::object();
+  so["id"] = sl.id;
+  so["bypass"] = sl.bypass;
+  if (auto p = mixer_.processor(i, j)) {
+    std::string blob;
+    if (p->get_state(blob) && !blob.empty()) {
+      so["state"] = base64_encode(reinterpret_cast<const uint8_t*>(blob.data()), blob.size());
+    }
+  }
+  std::vector<host::ParamInfo> ps;
+  std::vector<float> vals;
+  std::string e;
+  Json params = Json::object();
+  if (mixer_.params(i, j, ps, vals, e)) {
+    for (size_t k = 0; k < ps.size(); ++k) params[std::to_string(ps[k].id)] = vals[k];
+  }
+  so["params"] = params;
+  return so;
+}
+
 Json MixerApi::snapshot() const {
   Json snap = Json::object();
   Json strips = Json::array();
@@ -200,23 +222,7 @@ Json MixerApi::snapshot() const {
         slots.push_back(Json());
         continue;
       }
-      Json so = Json::object();
-      so["id"] = sl.id;
-      so["bypass"] = sl.bypass;
-      if (auto p = mixer_.processor(int(i), j)) {
-        std::string blob;
-        if (p->get_state(blob) && !blob.empty()) {
-          so["state"] = base64_encode(reinterpret_cast<const uint8_t*>(blob.data()), blob.size());
-        }
-      }
-      std::vector<host::ParamInfo> ps;
-      std::vector<float> vals;
-      std::string e;
-      Json params = Json::object();
-      if (mixer_.params(int(i), j, ps, vals, e)) {
-        for (size_t k = 0; k < ps.size(); ++k) params[std::to_string(ps[k].id)] = vals[k];
-      }
-      so["params"] = params;
+      Json so = slot_json(int(i), j, sl);
       slots.push_back(so);
     }
     o["slots"] = slots;
@@ -233,6 +239,65 @@ Json MixerApi::snapshot() const {
   return snap;
 }
 
+bool MixerApi::apply_slot(int s, int j, const Json& so, const mixer::SlotInfo& have, std::string& error) {
+  std::string e;
+  if (so.is_null()) {
+    if (have.used) mixer_.remove(s, j, e);
+    return true;
+  }
+  const std::string id = so.get("id").as_string();
+  // Si ya está el mismo plugin, solo se cambia su ajuste (no se recarga).
+  if (!have.used || have.id != id) {
+    if (!mixer_.insert(s, j, id, e)) {
+      error = "canal " + std::to_string(s + 1) + ", slot " + std::to_string(j + 1) + ": " + e;
+      if (have.used) mixer_.remove(s, j, e);
+      return false;
+    }
+  }
+  mixer_.set_slot_bypass(s, j, so.get("bypass").as_bool(), e);
+  // Primero el estado completo del plugin (lo que guarda un DAW); si no hay o el plugin
+  // no lo acepta, los parámetros.
+  bool state_ok = false;
+  if (so.has("state")) {
+    std::string blob;
+    auto p = mixer_.processor(s, j);
+    state_ok = p && base64_decode(so.get("state").as_string(), blob) && p->set_state(blob);
+  }
+  if (!state_ok) {
+    for (const auto& [k, v] : so.get("params").members()) {
+      mixer_.set_param(s, j, uint32_t(std::stoul(k)), float(v.as_number()), e);
+    }
+  }
+  return true;
+}
+
+bool MixerApi::apply_strip(int s, const Json& o, const mixer::StripInfo& cur, std::string& error) {
+  std::string first_error;
+  auto note = [&](const std::string& e) {
+    if (first_error.empty()) first_error = e;
+  };
+  std::string e;
+  if (o.has("name")) mixer_.set_name(s, o.get("name").as_string(), e);
+  if (o.has("input") && !mixer_.set_input(s, o.get("input").as_int(-1), e)) note(e);
+  if (o.has("output") && !mixer_.set_output(s, o.get("output").as_int(-1), e)) note(e);
+  {
+    // Archivos viejos solo traen "stereo" (todo el canal): equivale a estéreo desde el slot 1.
+    const int sf = o.has("stereo_from") ? o.get("stereo_from").as_int(-1) : (o.get("stereo").as_bool() ? 0 : -1);
+    if (!mixer_.set_stereo_from(s, sf, e)) note(e);
+  }
+  if (o.has("output_r") && !mixer_.set_output_r(s, o.get("output_r").as_int(-1), e)) note(e);
+  if (o.has("mute")) mixer_.set_mute(s, o.get("mute").as_bool(), e);
+  if (o.has("bypass")) mixer_.set_strip_bypass(s, o.get("bypass").as_bool(), e);
+  if (o.has("group") && !mixer_.set_group(s, o.get("group").as_int(0), e)) note(e);
+  const auto& slots = o.get("slots");
+  for (int j = 0; j < mixer::kAllSlots; ++j) {
+    if (size_t(j) >= slots.size()) break;  // archivos viejos sin el slot de afinación
+    if (!apply_slot(s, j, slots[size_t(j)], cur.slots[size_t(j)], e)) note(e);
+  }
+  error = first_error;
+  return first_error.empty();
+}
+
 bool MixerApi::apply(const Json& snap, std::string& error) {
   const auto cur = mixer_.info();
   const auto& strips = snap.get("strips");
@@ -241,54 +306,8 @@ bool MixerApi::apply(const Json& snap, std::string& error) {
     if (first_error.empty()) first_error = e;
   };
   for (size_t i = 0; i < strips.size() && i < cur.size(); ++i) {
-    const auto& o = strips[i];
-    const int s = int(i);
     std::string e;
-    if (o.has("name")) mixer_.set_name(s, o.get("name").as_string(), e);
-    if (o.has("input") && !mixer_.set_input(s, o.get("input").as_int(-1), e)) note(e);
-    if (o.has("output") && !mixer_.set_output(s, o.get("output").as_int(-1), e)) note(e);
-    {
-      // Archivos viejos solo traen "stereo" (todo el canal): equivale a estéreo desde el slot 1.
-      const int sf = o.has("stereo_from") ? o.get("stereo_from").as_int(-1) : (o.get("stereo").as_bool() ? 0 : -1);
-      if (!mixer_.set_stereo_from(s, sf, e)) note(e);
-    }
-    if (o.has("output_r") && !mixer_.set_output_r(s, o.get("output_r").as_int(-1), e)) note(e);
-    mixer_.set_mute(s, o.get("mute").as_bool(), e);
-    mixer_.set_strip_bypass(s, o.get("bypass").as_bool(), e);
-    if (!mixer_.set_group(s, o.get("group").as_int(0), e)) note(e);
-    const auto& slots = o.get("slots");
-    for (int j = 0; j < mixer::kAllSlots; ++j) {
-      if (size_t(j) >= slots.size()) break;  // archivos viejos sin el slot de afinación
-      const auto& so = slots[size_t(j)];
-      const auto& have = cur[i].slots[size_t(j)];
-      if (so.is_null()) {
-        if (have.used) mixer_.remove(s, j, e);
-        continue;
-      }
-      const std::string id = so.get("id").as_string();
-      // Si ya está el mismo plugin, solo se cambian los parámetros (no se recarga).
-      if (!have.used || have.id != id) {
-        if (!mixer_.insert(s, j, id, e)) {
-          note("canal " + std::to_string(s + 1) + ", slot " + std::to_string(j + 1) + ": " + e);
-          mixer_.remove(s, j, e);
-          continue;
-        }
-      }
-      mixer_.set_slot_bypass(s, j, so.get("bypass").as_bool(), e);
-      // Primero el estado completo del plugin (lo que guarda un DAW); si no hay o el plugin
-      // no lo acepta, los parámetros.
-      bool state_ok = false;
-      if (so.has("state")) {
-        std::string blob;
-        auto p = mixer_.processor(s, j);
-        state_ok = p && base64_decode(so.get("state").as_string(), blob) && p->set_state(blob);
-      }
-      if (!state_ok) {
-        for (const auto& [k, v] : so.get("params").members()) {
-          mixer_.set_param(s, j, uint32_t(std::stoul(k)), float(v.as_number()), e);
-        }
-      }
-    }
+    if (!apply_strip(int(i), strips[i], cur[i], e)) note(e);
   }
   // La tonalidad va al final: pisa lo que traían los parámetros guardados de cada plugin.
   const auto& k = snap.get("key");
@@ -660,8 +679,26 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     return j.dump();
   } else if (cmd == "slot.remove") {
     ok = mixer_.remove(strip, slot, err);
-  } else if (cmd == "slot.move") {
-    ok = mixer_.move(strip, m.get("from").as_int(-1), m.get("to").as_int(-1), err);
+  } else if (cmd == "slot.move" || cmd == "slot.copy") {
+    const int from = cmd == "slot.copy" ? slot : m.get("from").as_int(-1);
+    const int to = cmd == "slot.copy" ? m.get("to_slot").as_int(-1) : m.get("to").as_int(-1);
+    const int to_strip = m.get("to_strip").as_int(strip);
+    const auto info = mixer_.info();
+    if (cmd == "slot.move" && to_strip == strip) {
+      ok = mixer_.move(strip, from, to, err);
+    } else if (strip < 0 || size_t(strip) >= info.size() || to_strip < 0 || size_t(to_strip) >= info.size() ||
+               from < 0 || from >= mixer::kAllSlots || to < 0 || to >= mixer::kAllSlots) {
+      return error_msg("canal o slot inválido");
+    } else if (!info[size_t(strip)].slots[size_t(from)].used) {
+      return error_msg("el slot está vacío");
+    } else if (to_strip == strip && to == from) {
+      return "";
+    } else {
+      // Copia: mismo plugin con su estado completo (como Option + arrastrar en un DAW).
+      const Json so = slot_json(strip, from, info[size_t(strip)].slots[size_t(from)]);
+      ok = apply_slot(to_strip, to, so, info[size_t(to_strip)].slots[size_t(to)], err);
+      if (ok && cmd == "slot.move") ok = mixer_.remove(strip, from, err);
+    }
   } else if (cmd == "slot.bypass") {
     ok = mixer_.set_slot_bypass(strip, slot, m.get("value").as_bool(), err);
   } else if (cmd == "slot.param") {
@@ -729,6 +766,32 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     }
     changed = true;
     return "";
+  } else if (cmd == "strip.copy") {
+    const auto info = mixer_.info();
+    if (strip < 0 || size_t(strip) >= info.size()) return error_msg("canal inválido");
+    const Json snap = snapshot();
+    std::lock_guard<std::mutex> lk(mutex_);
+    strip_clip_ = snap.get("strips")[size_t(strip)];
+    Json j = Json::object();
+    j["type"] = "strip_copied";
+    j["strip"] = strip;
+    j["name"] = info[size_t(strip)].name;
+    return j.dump();
+  } else if (cmd == "strip.paste") {
+    Json o;
+    {
+      std::lock_guard<std::mutex> lk(mutex_);
+      o = strip_clip_;
+    }
+    if (!o.is_object()) return error_msg("primero copiá un canal");
+    const auto info = mixer_.info();
+    if (strip < 0 || size_t(strip) >= info.size()) return error_msg("canal inválido");
+    // El destino conserva su nombre, entrada y salidas.
+    Json c = Json::object();
+    for (const auto& [k, v] : o.members())
+      if (k != "name" && k != "input" && k != "output" && k != "output_r") c[k] = v;
+    ok = apply_strip(strip, c, info[size_t(strip)], err);
+    changed = true;
   } else if (cmd == "catalog") {
     return catalog_message();
   } else if (cmd == "show.list") {

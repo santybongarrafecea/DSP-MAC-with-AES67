@@ -142,6 +142,8 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .slot.off .ld { background: var(--btn-off); }
 .slot.empty { justify-content: center; border-style: dashed; border-color: #7a7a7a; background: transparent; color: #444; font-size: 13px; }
 .slot.busy { opacity: .6; }
+.slot.dropto { outline: 2px solid var(--dark); outline-offset: -2px; }
+.slot.dropto.copy { outline-color: var(--accent); }
 .name { text-align: center; font-weight: 700; padding: 6px 2px; background: #d6d6d6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid var(--line); cursor: text; }
 .name input { width: 100%; border: 0; background: transparent; text-align: center; font-weight: 700; padding: 0; }
 .bottom { display: flex; gap: 4px; align-items: stretch; }
@@ -253,6 +255,7 @@ function connect() {
     else if (m.type === 'key_result') showKeyResults(m.results);
     else if (m.type === 'meters') updateMeters(m);
     else if (m.type === 'catalog') { catalog = m.plugins; failedPlugins = m.failed || []; catalogLatencyRate = m.latency_rate || 0; catalogLatencyAt = m.latency_measured_at || 0; if (pickerRedraw) pickerRedraw(); }
+    else if (m.type === 'strip_copied') toast('Canal copiado: ' + m.name + '. Clic derecho en el nombre de otro canal para pegarlo.');
     else if (m.type === 'latency_progress') { latScan = m; if (pickerRedraw) pickerRedraw(); if (!m.running) toast('Listo: latencias medidas (' + m.done + ' plugins)'); }
     else if (m.type === 'status') updateStatus(m);
     else if (m.type === 'params') showParams(m);
@@ -350,6 +353,11 @@ function render() {
         b.onpointerup = b.onpointerleave = () => clearTimeout(timer);
         b.oncontextmenu = (ev) => { ev.preventDefault(); clearTimeout(timer); openMenu(ev.clientX, ev.clientY); };
         b.onclick = () => { if (!long) openPlugin(i, j); };
+        // Arrastrar mueve el plugin; con Option (Alt) apretado, lo copia con todo su ajuste.
+        b.draggable = true;
+        b.ondragstart = (ev) => { clearTimeout(timer); dragSrc = { strip: i, slot: j }; ev.dataTransfer.effectAllowed = 'copyMove'; ev.dataTransfer.setData('text/plain', p.name); };
+        b.ondragend = () => { dragSrc = null; document.querySelectorAll('.dropto').forEach((n) => n.classList.remove('dropto', 'copy')); };
+        dropTarget(b, i, j);
         wrap.appendChild(pw); wrap.appendChild(b);
         c.appendChild(wrap); place(c, i, row);
         return;
@@ -358,6 +366,7 @@ function render() {
         b.className = 'slot empty' + (pitch ? ' pitch' : ''); b.textContent = pitch ? '+ AFINACIÓN' : '+';
         b.setAttribute('aria-label', pitch ? 'Agregar un plugin de afinación al canal ' + (i + 1) : 'Agregar plugin en el slot ' + (j + 1) + ' del canal ' + (i + 1));
         b.onclick = () => pickPlugin(i, j, b);
+        dropTarget(b, i, j);
       }
       c.appendChild(b); place(c, i, row);
     };
@@ -398,8 +407,14 @@ function render() {
     c5.appendChild(mute); place(c5, i, 'mute');
 
     const c6 = div('cell');
-    const nm = div('name'); nm.textContent = s.name; nm.title = 'Doble clic para renombrar';
+    const nm = div('name'); nm.textContent = s.name; nm.title = 'Doble clic para renombrar · clic derecho (o mantener apretado) para copiar o pegar el canal';
     nm.ondblclick = () => rename(nm, i, s.name);
+    {
+      let t = null;
+      nm.oncontextmenu = (ev) => { ev.preventDefault(); clearTimeout(t); stripMenu(i, ev.clientX, ev.clientY); };
+      nm.onpointerdown = (ev) => { t = setTimeout(() => stripMenu(i, ev.clientX, ev.clientY), 550); };
+      nm.onpointerup = nm.onpointerleave = () => clearTimeout(t);
+    }
     c6.appendChild(nm); place(c6, i, 'name');
 
     const c7 = div('cell bottom');
@@ -509,6 +524,42 @@ function updateStatus(m) {
 function closeAll() { paramView = null; document.querySelectorAll('.overlay, .menu').forEach((n) => n.remove()); }
 function clearBusy() { document.querySelectorAll('.slot.busy').forEach((n) => { n.classList.remove('busy'); n.textContent = '+'; }); }
 
+// ---- Copiar y mover plugins y canales ----
+let dragSrc = null, slotClip = null, stripClip = null;
+function dropTarget(b, i, j) {
+  b.ondragover = (ev) => {
+    if (!dragSrc || (dragSrc.strip === i && dragSrc.slot === j)) return;
+    ev.preventDefault();
+    const copy = ev.altKey;
+    ev.dataTransfer.dropEffect = copy ? 'copy' : 'move';
+    b.classList.add('dropto'); b.classList.toggle('copy', copy);
+  };
+  b.ondragleave = () => b.classList.remove('dropto', 'copy');
+  b.ondrop = (ev) => {
+    ev.preventDefault();
+    b.classList.remove('dropto', 'copy');
+    const src = dragSrc; dragSrc = null;
+    if (!src) return;
+    if (ev.altKey) send({ cmd: 'slot.copy', strip: src.strip, slot: src.slot, to_strip: i, to_slot: j });
+    else send({ cmd: 'slot.move', strip: src.strip, from: src.slot, to: j, to_strip: i });
+  };
+}
+function stripMenu(i, x, y) {
+  closeAll();
+  const menu = document.createElement('div'); menu.className = 'menu';
+  const item = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { closeAll(); fn(); }; menu.appendChild(b); };
+  item('Copiar canal', () => { stripClip = { strip: i, name: state.strips[i].name }; send({ cmd: 'strip.copy', strip: i }); });
+  if (stripClip && stripClip.strip !== i) item('Pegar "' + stripClip.name + '" acá', () => {
+    if (state.strips[i].slots.some((p) => p) && !confirm('Se reemplazan los plugins de ' + state.strips[i].name + ' por los de ' + stripClip.name + '. ¿Seguir?')) return;
+    send({ cmd: 'strip.paste', strip: i });
+  });
+  item('Renombrar', () => { const n = document.querySelectorAll('.name')[i]; if (n) rename(n, i, state.strips[i].name); });
+  document.body.appendChild(menu);
+  menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 4) + 'px';
+  menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 4) + 'px';
+  setTimeout(() => document.addEventListener('pointerdown', function h(ev) { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('pointerdown', h); } }), 0);
+}
+
 function slotMenu(i, j, x, y) {
   closeAll();
   const p = state.strips[i].slots[j];
@@ -522,6 +573,7 @@ function slotMenu(i, j, x, y) {
   if (sf >= 0) item('Volver el canal a mono', () => send({ cmd: 'strip.set', strip: i, stereo_from: -1 }));
   if (j !== state.pitch_slot && j > 0) item('Subir', () => send({ cmd: 'slot.move', strip: i, from: j, to: j - 1 }));
   if (j !== state.pitch_slot && j < state.slots - 1) item('Bajar', () => send({ cmd: 'slot.move', strip: i, from: j, to: j + 1 }));
+  item('Copiar plugin', () => { slotClip = { strip: i, slot: j, name: p.name }; toast('Copiado: ' + p.name + '. Tocá un slot vacío y elegí "Pegar".'); });
   item('Reemplazar…', () => pickPlugin(i, j, null));
   item('Quitar', () => send({ cmd: 'slot.remove', strip: i, slot: j }));
   document.body.appendChild(menu);
@@ -595,7 +647,14 @@ function pickPlugin(i, j, btn) {
     bar.appendChild(t); bar.appendChild(btn);
   };
   drawLatBar();
-  ov.querySelector('.actions button').onclick = closeAll;
+  if (slotClip) {
+    // Pegar el plugin copiado (con todo su ajuste) en este slot.
+    const pb = document.createElement('button'); pb.className = 'hbtn';
+    pb.textContent = 'Pegar ' + slotClip.name;
+    pb.onclick = () => { closeAll(); send({ cmd: 'slot.copy', strip: slotClip.strip, slot: slotClip.slot, to_strip: i, to_slot: j }); };
+    ov.querySelector('.actions').prepend(pb);
+  }
+  ov.querySelector('.actions button:last-child').onclick = closeAll;
   ov.onclick = (ev) => { if (ev.target === ov) closeAll(); };
   document.body.appendChild(ov);
   draw(); search.focus();

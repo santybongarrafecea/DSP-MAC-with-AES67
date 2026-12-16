@@ -666,6 +666,41 @@ void test_steps() {
   CHECK(ps[2].get("steps").as_int() == 0 && !ps[2].has("choices"));
 }
 
+void test_copy() {
+  mixer::Mixer m(3, 3, 48000, 48);
+  setup(m);
+  control::MixerApi api(m);
+  bool changed = false;
+  std::string err;
+  CHECK(api.handle(R"({"cmd":"slot.insert","strip":0,"slot":1,"plugin":"x:state"})", changed).empty());
+  auto sp = std::dynamic_pointer_cast<StateProc>(m.processor(0, 1));
+  if (sp) sp->hidden = "ajuste-1";
+  CHECK(api.handle(R"({"cmd":"slot.bypass","strip":0,"slot":1,"value":true})", changed).empty());
+  // Option + arrastrar: copia con el estado, a otro canal.
+  CHECK(api.handle(R"({"cmd":"slot.copy","strip":0,"slot":1,"to_strip":2,"to_slot":4})", changed).empty());
+  auto c = std::dynamic_pointer_cast<StateProc>(m.processor(2, 4));
+  CHECK(c && c->hidden == "ajuste-1" && m.info()[2].slots[4].bypass);
+  CHECK(m.processor(0, 1) != nullptr);
+  // Arrastrar a otro canal: mueve.
+  CHECK(api.handle(R"({"cmd":"slot.move","strip":2,"from":4,"to":0,"to_strip":1})", changed).empty());
+  CHECK(!m.info()[2].slots[4].used && m.info()[1].slots[0].used);
+  c = std::dynamic_pointer_cast<StateProc>(m.processor(1, 0));
+  CHECK(c && c->hidden == "ajuste-1");
+  CHECK(api.handle(R"({"cmd":"slot.copy","strip":2,"slot":3,"to_strip":0,"to_slot":0})", changed).find("vacío") != std::string::npos);
+
+  // Copiar y pegar un canal: plugins y estéreo; el destino conserva nombre y ruteo.
+  CHECK(api.handle(R"({"cmd":"strip.set","strip":0,"name":"Voz","stereo_from":1,"group":2})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"strip.set","strip":2,"name":"Coro","input":1,"output":2})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"strip.paste","strip":2})", changed).find("copiá") != std::string::npos);
+  CHECK(api.handle(R"({"cmd":"strip.copy","strip":0})", changed).find("strip_copied") != std::string::npos);
+  CHECK(api.handle(R"({"cmd":"strip.paste","strip":2})", changed).empty());
+  const auto i2 = m.info()[2];
+  CHECK(i2.name == "Coro" && i2.input == 1 && i2.output == 2);
+  CHECK(i2.stereo_from == 1 && i2.group == 2 && i2.slots[1].used && !i2.slots[4].used);
+  c = std::dynamic_pointer_cast<StateProc>(m.processor(2, 1));
+  CHECK(c && c->hidden == "ajuste-1");
+}
+
 void test_shows() {
   // base64 ida y vuelta con bytes binarios.
   std::string bin;
@@ -758,6 +793,7 @@ int main() {
   test_api();
   test_key();
   test_shows();
+  test_copy();
   test_steps();
   test_server();
   TEST_MAIN_END();

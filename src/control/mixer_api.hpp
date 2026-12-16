@@ -19,6 +19,10 @@
 //   show.export   {name?}                      -> {"type":"show_data", name, data}  (el show actual
 //                                                 si no hay name; data = texto del archivo)
 //   show.import   {name, data}                 guarda el archivo recibido y lo abre
+//   slot.copy     {strip, slot, to_strip, to_slot}   copia el plugin con todo su ajuste
+//   slot.move     {strip, from, to, to_strip?}       entre canales: copia y saca el original
+//   strip.copy    {strip}     guarda el canal (plugins, estéreo, afinación, grupo)
+//   strip.paste   {strip}     lo pega: conserva nombre, entrada y salidas del destino
 //   key.set       {letter:"C".."B", acc:""|"#"|"b", scale:"major"|"minor"|"chromatic"|...}
 //                 tonalidad global: se aplica a los plugins del slot de pitch (slot 8) de todos
 //                 los canales -> {"type":"key_result", results:[{strip, plugin, ok, detail}]}
@@ -85,6 +89,9 @@ class MixerApi {
 
  private:
   util::Json strips_json() const;
+  util::Json slot_json(int strip, int slot, const mixer::SlotInfo& sl) const;
+  bool apply_slot(int strip, int slot, const util::Json& so, const mixer::SlotInfo& have, std::string& error);
+  bool apply_strip(int strip, const util::Json& o, const mixer::StripInfo& cur, std::string& error);
   util::Json key_json() const;
   util::Json param_choices(int strip, int slot, const host::ParamInfo& p) const;
   util::Json apply_key_to(int strip);  // {strip, plugin, ok, detail}; null si no hay plugin
@@ -103,7 +110,8 @@ class MixerApi {
   bool show_dirty_ = false;      // cambios desde el último guardado del show
   bool save_pending_ = false;
   util::Json defaults_;
-  util::Json latencies_;          // configuración inicial, para "Nuevo"
+  util::Json latencies_;
+  util::Json strip_clip_;  // canal copiado (para pegar en otro)          // configuración inicial, para "Nuevo"
   std::vector<std::pair<std::string, std::string>> failed_;
   struct Scene {
     std::string name;
