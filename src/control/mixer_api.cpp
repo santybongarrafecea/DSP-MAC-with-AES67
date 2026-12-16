@@ -6,7 +6,11 @@
 #include <fstream>
 #include <sstream>
 
+#include "control/ws_server.hpp"
 #include "host/editor.hpp"
+
+#include <algorithm>
+#include <filesystem>
 
 namespace dspaes::control {
 
@@ -89,6 +93,13 @@ std::string MixerApi::state_message() const {
   j["outputs"] = outputs;
   j["slots"] = mixer::kSlots;
   j["pitch_slot"] = mixer::kPitchSlot;
+  j["show"] = show_name_;
+  j["show_dirty"] = show_dirty_;
+  {
+    Json shows = Json::array();
+    for (const auto& n : list_shows()) shows.push_back(n);
+    j["shows"] = shows;
+  }
   j["key"] = key_json();
   j["groups"] = mixer::kGroups;
   j["sample_rate"] = mixer_.sample_rate();
@@ -167,7 +178,7 @@ Json MixerApi::snapshot() const {
     o["bypass"] = s.bypass;
     o["group"] = s.group;
     Json slots = Json::array();
-    for (int j = 0; j < mixer::kSlots; ++j) {
+    for (int j = 0; j < mixer::kAllSlots; ++j) {
       const auto& sl = s.slots[size_t(j)];
       if (!sl.used) {
         slots.push_back(Json());
@@ -176,6 +187,12 @@ Json MixerApi::snapshot() const {
       Json so = Json::object();
       so["id"] = sl.id;
       so["bypass"] = sl.bypass;
+      if (auto p = mixer_.processor(int(i), j)) {
+        std::string blob;
+        if (p->get_state(blob) && !blob.empty()) {
+          so["state"] = base64_encode(reinterpret_cast<const uint8_t*>(blob.data()), blob.size());
+        }
+      }
       std::vector<host::ParamInfo> ps;
       std::vector<float> vals;
       std::string e;
@@ -220,7 +237,8 @@ bool MixerApi::apply(const Json& snap, std::string& error) {
     mixer_.set_strip_bypass(s, o.get("bypass").as_bool(), e);
     if (!mixer_.set_group(s, o.get("group").as_int(0), e)) note(e);
     const auto& slots = o.get("slots");
-    for (int j = 0; j < mixer::kSlots; ++j) {
+    for (int j = 0; j < mixer::kAllSlots; ++j) {
+      if (size_t(j) >= slots.size()) break;  // archivos viejos sin el slot de afinación
       const auto& so = slots[size_t(j)];
       const auto& have = cur[i].slots[size_t(j)];
       if (so.is_null()) {
@@ -237,8 +255,18 @@ bool MixerApi::apply(const Json& snap, std::string& error) {
         }
       }
       mixer_.set_slot_bypass(s, j, so.get("bypass").as_bool(), e);
-      for (const auto& [k, v] : so.get("params").members()) {
-        mixer_.set_param(s, j, uint32_t(std::stoul(k)), float(v.as_number()), e);
+      // Primero el estado completo del plugin (lo que guarda un DAW); si no hay o el plugin
+      // no lo acepta, los parámetros.
+      bool state_ok = false;
+      if (so.has("state")) {
+        std::string blob;
+        auto p = mixer_.processor(s, j);
+        state_ok = p && base64_decode(so.get("state").as_string(), blob) && p->set_state(blob);
+      }
+      if (!state_ok) {
+        for (const auto& [k, v] : so.get("params").members()) {
+          mixer_.set_param(s, j, uint32_t(std::stoul(k)), float(v.as_number()), e);
+        }
       }
     }
   }
@@ -299,6 +327,7 @@ Json MixerApi::apply_key_all() {
 }
 
 bool MixerApi::load_file(std::string& error) {
+  if (defaults_.is_null()) defaults_ = snapshot();
   if (state_file_.empty()) return true;
   std::ifstream f(state_file_);
   if (!f) return true;  // primera vez: no hay archivo todavía
@@ -309,6 +338,10 @@ bool MixerApi::load_file(std::string& error) {
     error = state_file_ + ": " + error;
     return false;
   }
+  return apply_file_json(j, error);
+}
+
+bool MixerApi::apply_file_json(const Json& j, std::string& error) {
   {
     std::lock_guard<std::mutex> lk(mutex_);
     scenes_.clear();
@@ -316,41 +349,193 @@ bool MixerApi::load_file(std::string& error) {
       scenes_.push_back({sc.get("name").as_string(), sc.get("snapshot")});
     }
     current_scene_ = j.get("scene").as_int(-1);
+    show_name_ = j.get("show").as_string();
+    show_dirty_ = j.get("show_dirty").as_bool();
   }
+  if (!j.get("current").has("key")) key_set_ = false;
   return apply(j.get("current"), error);
 }
 
-bool MixerApi::save_file(std::string& error) const {
-  if (state_file_.empty()) return true;
+Json MixerApi::file_json() const {
   Json j = Json::object();
   j["version"] = 1;
   j["current"] = snapshot();
-  {
-    std::lock_guard<std::mutex> lk(mutex_);
-    Json scenes = Json::array();
-    for (const auto& sc : scenes_) {
-      Json o = Json::object();
-      o["name"] = sc.name;
-      o["snapshot"] = sc.snap;
-      scenes.push_back(o);
-    }
-    j["scenes"] = scenes;
-    j["scene"] = current_scene_;
+  std::lock_guard<std::mutex> lk(mutex_);
+  Json scenes = Json::array();
+  for (const auto& sc : scenes_) {
+    Json o = Json::object();
+    o["name"] = sc.name;
+    o["snapshot"] = sc.snap;
+    scenes.push_back(o);
   }
-  const std::string tmp = state_file_ + ".tmp";
+  j["scenes"] = scenes;
+  j["scene"] = current_scene_;
+  j["show"] = show_name_;
+  j["show_dirty"] = show_dirty_;
+  return j;
+}
+
+namespace {
+bool write_atomic(const std::string& path, const std::string& text, std::string& error) {
+  const std::string tmp = path + ".tmp";
   {
-    std::ofstream f(tmp);
+    std::ofstream f(tmp, std::ios::binary);
     if (!f) {
       error = "no pude escribir " + tmp;
       return false;
     }
-    f << j.dump() << "\n";
+    f << text << "\n";
+    if (!f) {
+      error = "no pude escribir " + tmp;
+      return false;
+    }
   }
-  if (std::rename(tmp.c_str(), state_file_.c_str()) != 0) {
-    error = "no pude reemplazar " + state_file_;
+  if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+    error = "no pude reemplazar " + path;
     return false;
   }
   return true;
+}
+const char* kShowExt = ".dspshow";
+}  // namespace
+
+bool MixerApi::save_file(std::string& error) const {
+  if (state_file_.empty()) return true;
+  return write_atomic(state_file_, file_json().dump(), error);
+}
+
+void MixerApi::flush_save() {
+  bool pending;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    pending = save_pending_;
+    save_pending_ = false;
+  }
+  if (pending) {
+    std::string e;
+    save_file(e);
+  }
+}
+
+std::string MixerApi::show_path(const std::string& raw, std::string& error) const {
+  std::string name = raw;
+  while (!name.empty() && name.back() == ' ') name.pop_back();
+  while (!name.empty() && name.front() == ' ') name.erase(0, 1);
+  if (name.size() > std::char_traits<char>::length(kShowExt) &&
+      name.compare(name.size() - std::char_traits<char>::length(kShowExt), std::string::npos, kShowExt) == 0) {
+    name.resize(name.size() - std::char_traits<char>::length(kShowExt));
+  }
+  if (name.empty()) {
+    error = "el show necesita un nombre";
+    return "";
+  }
+  if (name.size() > 100 || name[0] == '.' || name.find_first_of("/\\:") != std::string::npos) {
+    error = "nombre de show inválido (sin / \\ : ni punto al principio)";
+    return "";
+  }
+  for (unsigned char c : name) {
+    if (c < 32) {
+      error = "nombre de show inválido";
+      return "";
+    }
+  }
+  if (shows_dir_.empty()) {
+    error = "no hay carpeta de shows configurada";
+    return "";
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(shows_dir_, ec);
+  return shows_dir_ + "/" + name + kShowExt;
+}
+
+std::vector<std::string> MixerApi::list_shows() const {
+  std::vector<std::string> out;
+  if (shows_dir_.empty()) return out;
+  std::error_code ec;
+  for (const auto& e : std::filesystem::directory_iterator(shows_dir_, ec)) {
+    const auto p = e.path();
+    if (p.extension() == kShowExt && e.is_regular_file(ec)) out.push_back(p.stem().string());
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+bool MixerApi::save_show(const std::string& name, std::string& error) {
+  const std::string path = show_path(name, error);
+  if (path.empty()) return false;
+  const std::string clean = std::filesystem::path(path).stem().string();
+  std::string old_name;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    old_name = show_name_;
+    show_name_ = clean;
+    show_dirty_ = false;
+  }
+  Json j = file_json();
+  j["show_dirty"] = false;
+  if (!write_atomic(path, j.dump(), error)) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    show_name_ = old_name;
+    show_dirty_ = true;
+    return false;
+  }
+  return true;
+}
+
+bool MixerApi::open_show(const std::string& name, std::string& error) {
+  const std::string path = show_path(name, error);
+  if (path.empty()) return false;
+  std::ifstream f(path, std::ios::binary);
+  if (!f) {
+    error = "no existe el show \"" + name + "\"";
+    return false;
+  }
+  std::stringstream ss;
+  ss << f.rdbuf();
+  Json j;
+  if (!Json::parse(ss.str(), j, error) || !j.get("current").is_object()) {
+    error = "el archivo del show \"" + name + "\" está dañado" + (error.empty() ? "" : ": " + error);
+    return false;
+  }
+  j["show"] = std::filesystem::path(path).stem().string();
+  j["show_dirty"] = false;
+  const bool ok = apply_file_json(j, error);
+  {
+    // Un plugin que no cargó deja el show distinto del archivo.
+    std::lock_guard<std::mutex> lk(mutex_);
+    show_dirty_ = !ok;
+  }
+  return ok;
+}
+
+bool MixerApi::import_show(const std::string& name, const std::string& data, std::string& error) {
+  Json j;
+  if (!Json::parse(data, j, error) || !j.get("current").is_object()) {
+    error = "el archivo no es un show válido";
+    return false;
+  }
+  const std::string path = show_path(name, error);
+  if (path.empty()) return false;
+  if (!write_atomic(path, data, error)) return false;
+  return open_show(name, error);
+}
+
+void MixerApi::new_show() {
+  std::string e;
+  key_set_ = false;
+  key_results_ = Json::array();
+  if (!defaults_.is_null()) apply(defaults_, e);
+  const auto info = mixer_.info();
+  for (size_t i = 0; i < info.size(); ++i) {
+    for (int j = 0; j < mixer::kAllSlots; ++j) {
+      if (info[i].slots[size_t(j)].used) mixer_.remove(int(i), j, e);
+    }
+  }
+  std::lock_guard<std::mutex> lk(mutex_);
+  scenes_.clear();
+  current_scene_ = -1;
+  show_name_.clear();
+  show_dirty_ = false;
 }
 
 std::string MixerApi::handle(const std::string& text, bool& changed) {
@@ -408,8 +593,13 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     ok = mixer_.set_param(strip, slot, uint32_t(m.get("id").as_int()), float(m.get("value").as_number()),
                           err);
     if (ok) {
-      std::string e;
-      save_file(e);
+      // Al arrastrar llegan muchos por segundo: el archivo se guarda en flush_save().
+      {
+        std::lock_guard<std::mutex> lk(mutex_);
+        save_pending_ = true;
+        if (!show_dirty_) changed = true;  // avisar una vez que el show tiene cambios
+        show_dirty_ = true;
+      }
       // Respuesta solo para quien lo cambió: el texto del valor ("-6.0 dB").
       const uint32_t id = uint32_t(m.get("id").as_int());
       const float v = float(m.get("value").as_number());
@@ -462,6 +652,67 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     return "";
   } else if (cmd == "catalog") {
     return catalog_message();
+  } else if (cmd == "show.list") {
+    Json j = Json::object();
+    j["type"] = "shows";
+    Json arr = Json::array();
+    for (const auto& n : list_shows()) arr.push_back(n);
+    j["items"] = arr;
+    std::lock_guard<std::mutex> lk(mutex_);
+    j["current"] = show_name_;
+    return j.dump();
+  } else if (cmd == "show.save" || cmd == "show.open" || cmd == "show.new" || cmd == "show.import" ||
+             cmd == "show.delete") {
+    const std::string name = m.get("name").as_string();
+    if (cmd == "show.save") {
+      ok = save_show(name, err);
+    } else if (cmd == "show.open") {
+      ok = open_show(name, err);
+      changed = true;  // aunque falle un plugin, el resto se cargó
+    } else if (cmd == "show.import") {
+      ok = import_show(name, m.get("data").as_string(), err);
+      changed = true;
+    } else if (cmd == "show.delete") {
+      const std::string path = show_path(name, err);
+      ok = !path.empty() && std::remove(path.c_str()) == 0;
+      if (!ok && err.empty()) err = "no pude borrar el show \"" + name + "\"";
+      if (ok) {
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (show_name_ == std::filesystem::path(path).stem().string()) show_name_.clear();
+      }
+    } else {
+      new_show();
+    }
+    host::close_editors_not_in(mixer_.processors());
+    if (!ok && !changed) return error_msg(err);
+    changed = true;
+    std::string e;
+    save_file(e);
+    return ok ? "" : error_msg(err);
+  } else if (cmd == "show.export") {
+    std::string name = m.get("name").as_string();
+    std::string data;
+    if (name.empty()) {
+      // El show actual, tal como está ahora (con los cambios sin guardar).
+      Json j = file_json();
+      j["show_dirty"] = false;
+      data = j.dump();
+      std::lock_guard<std::mutex> lk(mutex_);
+      name = show_name_.empty() ? "Show" : show_name_;
+    } else {
+      const std::string path = show_path(name, err);
+      if (path.empty()) return error_msg(err);
+      std::ifstream f(path, std::ios::binary);
+      if (!f) return error_msg("no existe el show \"" + name + "\"");
+      std::stringstream ss;
+      ss << f.rdbuf();
+      data = ss.str();
+    }
+    Json j = Json::object();
+    j["type"] = "show_data";
+    j["name"] = name;
+    j["data"] = data;
+    return j.dump();
   } else if (cmd == "scene.save") {
     const int idx = m.get("index").as_int(-1);
     if (idx < 0 || idx >= 99) return error_msg("número de escena inválido");
@@ -493,6 +744,11 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
   host::close_editors_not_in(mixer_.processors());
   if (!ok && !changed) return error_msg(err);
   changed = true;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    show_dirty_ = true;
+    save_pending_ = false;
+  }
   std::string e;
   save_file(e);
   return ok ? "" : error_msg(err);

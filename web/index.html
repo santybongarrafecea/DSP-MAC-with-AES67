@@ -23,6 +23,15 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 .hbtn { height: 32px; padding: 0 10px; border: 1px solid var(--line); background: var(--btn); }
 .hbtn.on { background: var(--accent); }
 .spacer { flex: 1 1 auto; }
+.showbox { display: flex; align-items: center; gap: 4px; }
+.showbox .lbl { font-size: 11px; color: #333; margin-right: 4px; }
+#show-btn { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.dialog.shows .list .item { display: flex; align-items: center; gap: 6px; }
+.dialog.shows .list .item span { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dialog.shows .list .item.cur { background: var(--accent); }
+.dialog.shows .list .item .x { flex: 0 0 auto; width: 28px; height: 26px; padding: 0; border: 1px solid var(--line); background: #e4e4e4; }
+.dialog.shows .empty { color: #444; font-size: 12px; padding: 6px 0; }
+.dialog.shows .actions { flex-wrap: wrap; justify-content: flex-start; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .chip { padding: 6px 8px; border: 1px solid var(--line); background: var(--btn); }
 .chip.ok { background: var(--accent); border-color: var(--dark); font-weight: 600; }
@@ -134,6 +143,9 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 <body>
 <header>
   <div class="brand">DSP SERVER</div>
+  <div class="showbox"><span class="lbl">SHOW</span>
+    <button class="hbtn" id="show-btn" title="Abrir, guardar, descargar o subir archivos de show">Sin guardar</button>
+    <button class="hbtn" id="show-save" title="Guardar el show (todo: canales, plugins, ruteo, tonalidad y escenas)">Guardar show</button></div>
   <div class="scenes"><span class="lbl">ESCENA</span><span id="scenes"></span>
     <button class="hbtn" id="save" title="Guarda la configuración actual en la escena elegida">Guardar</button></div>
   <div class="spacer"></div>
@@ -206,7 +218,8 @@ function connect() {
   ws.onmessage = (ev) => {
     if (typeof ev.data !== 'string') { onFrame(ev.data); return; }
     const m = JSON.parse(ev.data);
-    if (m.type === 'state') { state = m; render(); renderKey(); }
+    if (m.type === 'state') { state = m; render(); renderKey(); renderShow(); if (pendingToast && !state.show_dirty) { toast(pendingToast); pendingToast = null; } }
+    else if (m.type === 'show_data') downloadShow(m);
     else if (m.type === 'key_result') showKeyResults(m.results);
     else if (m.type === 'meters') updateMeters(m);
     else if (m.type === 'catalog') { catalog = m.plugins; failedPlugins = m.failed || []; }
@@ -214,6 +227,7 @@ function connect() {
     else if (m.type === 'params') showParams(m);
     else if (m.type === 'param') updateParam(m);
     else if (m.type === 'error') {
+      pendingToast = null;
       toast(m.message); clearBusy();
       // Si la interfaz no se pudo abrir (todavía sin imagen), mostrar los parámetros.
       if (viewer && viewer.img.hidden && !/Grabación de pantalla/.test(m.message)) { const v = viewer; v.close(); openParams(v.strip, v.slot); }
@@ -616,6 +630,95 @@ function showKeyResults(res) {
     d.textContent = state.strips[r.strip].name + ' · ' + r.plugin + ': ' + r.detail;
     box.appendChild(d);
   });
+}
+
+// ---- Archivos de show ----
+document.getElementById('show-btn').onclick = () => showShows();
+document.getElementById('show-save').onclick = () => saveShow(false);
+const showFile = document.createElement('input');
+showFile.type = 'file'; showFile.accept = '.dspshow,application/json'; showFile.style.display = 'none';
+document.body.appendChild(showFile);
+showFile.onchange = () => {
+  const f = showFile.files[0]; showFile.value = '';
+  if (!f) return;
+  if (!confirmDiscard()) return;
+  const r = new FileReader();
+  r.onload = () => {
+    const name = prompt('Nombre del show', f.name.replace(/\.dspshow$/i, '').replace(/\.json$/i, ''));
+    if (name) { closeAll(); send({ cmd: 'show.import', name: name.trim(), data: String(r.result) }); }
+  };
+  r.readAsText(f);
+};
+function confirmDiscard() {
+  return !state || !state.show_dirty || confirm('Hay cambios sin guardar en el show actual. ¿Seguir igual?');
+}
+function saveShow(asNew) {
+  if (!state) return;
+  let name = state.show;
+  if (asNew || !name) {
+    name = prompt('Nombre del show', name || '');
+    if (!name || !name.trim()) return;
+    name = name.trim();
+    if ((state.shows || []).includes(name) && name !== state.show && !confirm('Ya existe un show "' + name + '". ¿Reemplazarlo?')) return;
+  }
+  send({ cmd: 'show.save', name });
+  pendingToast = 'Show "' + name + '" guardado';
+}
+let pendingToast = null;
+function renderShow() {
+  const b = document.getElementById('show-btn');
+  b.textContent = (state.show || 'Sin guardar') + (state.show_dirty ? ' •' : '');
+  b.title = state.show_dirty ? 'Hay cambios sin guardar' : 'Abrir, guardar, descargar o subir archivos de show';
+  const d = document.querySelector('.dialog.shows');
+  if (d) showShows(true);
+}
+function showShows(refresh) {
+  if (!refresh) closeAll();
+  const old = document.querySelector('.overlay.shows-ov');
+  if (old) old.remove();
+  const ov = document.createElement('div'); ov.className = 'overlay shows-ov';
+  ov.onclick = (e) => { if (e.target === ov) closeAll(); };
+  const dlg = document.createElement('div'); dlg.className = 'dialog shows';
+  dlg.innerHTML = '<h2>Shows</h2><div class="list"></div><div class="actions"></div>';
+  const list = dlg.querySelector('.list');
+  const shows = state.shows || [];
+  if (!shows.length) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'Todavía no hay shows guardados.'; list.appendChild(e); }
+  shows.forEach((n) => {
+    const it = document.createElement('div'); it.className = 'item' + (n === state.show ? ' cur' : '');
+    const t = document.createElement('span'); t.textContent = n; it.appendChild(t);
+    t.title = 'Abrir este show';
+    t.onclick = () => {
+      if (n === state.show && !state.show_dirty) { closeAll(); return; }
+      if (!confirmDiscard()) return;
+      closeAll(); send({ cmd: 'show.open', name: n });
+    };
+    const dl = document.createElement('button'); dl.className = 'x'; dl.textContent = '⤓'; dl.title = 'Descargar el archivo';
+    dl.onclick = () => send({ cmd: 'show.export', name: n });
+    const del = document.createElement('button'); del.className = 'x'; del.textContent = '✕'; del.title = 'Borrar';
+    del.onclick = () => { if (confirm('¿Borrar el show "' + n + '"? No se puede deshacer.')) send({ cmd: 'show.delete', name: n }); };
+    it.appendChild(dl); it.appendChild(del);
+    list.appendChild(it);
+  });
+  const acts = dlg.querySelector('.actions');
+  const btn = (txt, title, fn) => { const b = document.createElement('button'); b.className = 'hbtn'; b.textContent = txt; b.title = title; b.onclick = fn; acts.appendChild(b); };
+  btn('Nuevo', 'Empezar un show vacío', () => { if (confirmDiscard()) { closeAll(); send({ cmd: 'show.new' }); } });
+  btn('Guardar', 'Guardar con el nombre actual', () => saveShow(false));
+  btn('Guardar como…', 'Guardar con otro nombre', () => saveShow(true));
+  btn('Descargar', 'Bajar el show actual como archivo .dspshow (para llevarlo a otra compu)', () => send({ cmd: 'show.export' }));
+  btn('Subir archivo…', 'Abrir un archivo .dspshow de esta compu o tablet', () => showFile.click());
+  ov.appendChild(dlg); document.body.appendChild(ov);
+}
+function downloadShow(m) {
+  // Dentro de DSP Local (ventana de la app en la Mac) la app pregunta dónde guardarlo.
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dspSave) {
+    window.webkit.messageHandlers.dspSave.postMessage({ name: m.name + '.dspshow', data: m.data });
+    return;
+  }
+  const blob = new Blob([m.data], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = m.name + '.dspshow';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
 // ---- Audio y MIDI (placa por Core Audio o red AES67) ----

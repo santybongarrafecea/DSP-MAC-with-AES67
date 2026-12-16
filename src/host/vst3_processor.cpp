@@ -183,6 +183,38 @@ class Vst3Impl : public Processor {
 
   std::string name() const override { return name_; }
   NativeKind native_kind() const override { return NativeKind::Vst3Controller; }
+
+  // Estado: [largo u32][estado del componente][estado del controlador], como hace un DAW.
+  bool get_state(std::string& blob) const override {
+    MemoryStream cs, ks;
+    if (comp_->getState(&cs) != kResultOk) return false;
+    if (ctrl_) ctrl_->getState(&ks);
+    const uint32_t n = uint32_t(cs.getSize());
+    blob.clear();
+    for (int i = 0; i < 4; ++i) blob.push_back(char((n >> (8 * i)) & 0xff));
+    blob.append(cs.getData(), size_t(cs.getSize()));
+    blob.append(ks.getData() ? ks.getData() : "", ks.getData() ? size_t(ks.getSize()) : 0);
+    return true;
+  }
+
+  bool set_state(const std::string& blob) override {
+    if (blob.size() < 4) return false;
+    uint32_t n = 0;
+    for (int i = 0; i < 4; ++i) n |= uint32_t(uint8_t(blob[size_t(i)])) << (8 * i);
+    if (blob.size() < 4 + size_t(n)) return false;
+    std::string comp_part = blob.substr(4, n), ctrl_part = blob.substr(4 + n);
+    MemoryStream cs(comp_part.data(), TSize(comp_part.size()));
+    if (comp_->setState(&cs) != kResultOk) return false;
+    if (ctrl_) {
+      MemoryStream cs2(comp_part.data(), TSize(comp_part.size()));
+      ctrl_->setComponentState(&cs2);
+      if (!ctrl_part.empty()) {
+        MemoryStream ks(ctrl_part.data(), TSize(ctrl_part.size()));
+        ctrl_->setState(&ks);
+      }
+    }
+    return true;
+  }
   void* native_handle() const override { return ctrl_.get(); }
 
   bool prepare(double sample_rate, uint32_t max_frames, int channels, std::string& error) override {

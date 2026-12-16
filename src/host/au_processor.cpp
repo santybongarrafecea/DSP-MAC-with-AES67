@@ -241,6 +241,38 @@ bool AuProcessor::set_param(uint32_t id, float value) {
   return AudioUnitSetParameter(au_, id, kAudioUnitScope_Global, 0, value, 0) == noErr;
 }
 
+// Estado: el ClassInfo del AU (lo mismo que guarda Logic), como plist binario.
+bool AuProcessor::get_state(std::string& blob) const {
+  CFPropertyListRef plist = nullptr;
+  UInt32 sz = sizeof plist;
+  if (AudioUnitGetProperty(au_, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &plist, &sz) != noErr ||
+      !plist) {
+    return false;
+  }
+  CFDataRef data = CFPropertyListCreateData(kCFAllocatorDefault, plist, kCFPropertyListBinaryFormat_v1_0, 0, nullptr);
+  CFRelease(plist);
+  if (!data) return false;
+  blob.assign(reinterpret_cast<const char*>(CFDataGetBytePtr(data)), size_t(CFDataGetLength(data)));
+  CFRelease(data);
+  return true;
+}
+
+bool AuProcessor::set_state(const std::string& blob) {
+  CFDataRef data = CFDataCreate(kCFAllocatorDefault, reinterpret_cast<const UInt8*>(blob.data()), CFIndex(blob.size()));
+  if (!data) return false;
+  CFPropertyListRef plist = CFPropertyListCreateWithData(kCFAllocatorDefault, data, kCFPropertyListImmutable, nullptr, nullptr);
+  CFRelease(data);
+  if (!plist) return false;
+  const OSStatus st =
+      AudioUnitSetProperty(au_, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &plist, sizeof plist);
+  CFRelease(plist);
+  if (st != noErr) return false;
+  // Avisa a la ventana del plugin (si está abierta) que cambiaron todos los parámetros.
+  AudioUnitParameter any{au_, kAUParameterListener_AnyParameter, kAudioUnitScope_Global, 0};
+  AUParameterListenerNotify(nullptr, nullptr, &any);
+  return true;
+}
+
 // Texto del valor ("C#", "Minor", "-6.0 dB"): primero la lista de nombres de los parámetros
 // con valores fijos, después lo que el plugin devuelva para ese valor.
 std::string AuProcessor::param_text(uint32_t id, float value) const {

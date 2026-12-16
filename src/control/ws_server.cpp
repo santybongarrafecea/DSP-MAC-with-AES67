@@ -83,6 +83,32 @@ std::string base64_encode(const uint8_t* d, size_t len) {
   return out;
 }
 
+bool base64_decode(const std::string& t, std::string& out) {
+  auto val = [](char c) -> int {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+' || c == '-') return 62;
+    if (c == '/' || c == '_') return 63;
+    return -1;
+  };
+  out.clear();
+  uint32_t acc = 0;
+  int bits = 0;
+  for (char c : t) {
+    if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
+    const int v = val(c);
+    if (v < 0) return false;
+    acc = (acc << 6) | uint32_t(v);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push_back(char((acc >> bits) & 0xff));
+    }
+  }
+  return true;
+}
+
 std::string websocket_accept_key(const std::string& key) {
   const std::string s = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
   uint8_t h[20];
@@ -298,7 +324,7 @@ void WsServer::handle_ws(ClientId id, Client& c) {
       for (int i = 0; i < 8; ++i) len = len << 8 | b[2 + i];
       pos = 10;
     }
-    if (len > (4u << 20)) {
+    if (len > (64u << 20)) {  // un show con muchos plugins y escenas puede pesar varios MB
       c.closing = true;
       return;
     }

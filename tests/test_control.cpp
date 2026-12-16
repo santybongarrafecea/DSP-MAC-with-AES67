@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <cstdio>
 #include <string>
 #include <thread>
@@ -81,8 +82,20 @@ class FakeTune : public host::Processor {
   float v_[3] = {0, 0, 0};
 };
 
+// Plugin con estado interno que no está en sus parámetros (como un preset de Waves).
+class StateProc : public host::Processor {
+ public:
+  std::string name() const override { return "State"; }
+  bool prepare(double, uint32_t, int, std::string&) override { return true; }
+  void process(float* const*, int, uint32_t) override {}
+  bool get_state(std::string& b) const override { b = hidden; return true; }
+  bool set_state(const std::string& b) override { hidden = b; return true; }
+  std::string hidden;
+};
+
 void setup(mixer::Mixer& m) {
   m.set_catalog({{"x:tune", "Fake Tune", "Test", {}},
+                 {"x:state", "State", "Test", {}},
                  {"x:double", "Double", "Test", {}},
                  {"x:lat10", "Lat 10", "Test", {}},
                  {"x:lat30", "Lat 30", "Test", {}},
@@ -91,6 +104,7 @@ void setup(mixer::Mixer& m) {
                     -> std::unique_ptr<host::Processor> {
     if (e.id == "x:double") return std::make_unique<FakeProc>(2.0f, 0);
     if (e.id == "x:tune") return std::make_unique<FakeTune>();
+    if (e.id == "x:state") return std::make_unique<StateProc>();
     if (e.id == "x:lat10") return std::make_unique<FakeProc>(1.0f, 10);
     if (e.id == "x:lat30") return std::make_unique<FakeProc>(1.0f, 30);
     err = "no se pudo cargar";
@@ -508,6 +522,88 @@ void test_key() {
   CHECK(api.state_message().find("\"pitch_slot\":8") != std::string::npos);
 }
 
+void test_shows() {
+  // base64 ida y vuelta con bytes binarios.
+  std::string bin;
+  for (int i = 0; i < 300; ++i) bin.push_back(char(i * 7));
+  std::string back;
+  CHECK(control::base64_decode(control::base64_encode(reinterpret_cast<const uint8_t*>(bin.data()), bin.size()), back));
+  CHECK(back == bin);
+  CHECK(!control::base64_decode("no*válido", back));
+
+  const std::string dir = "test_shows_dir";
+  std::filesystem::remove_all(dir);
+  mixer::Mixer m(4, 4, 48000, 48);
+  setup(m);
+  control::MixerApi api(m);
+  api.set_shows_dir(dir);
+  std::string err;
+  CHECK(api.load_file(err));
+  bool changed = false;
+  CHECK(api.handle(R"({"cmd":"slot.insert","strip":1,"slot":0,"plugin":"x:state"})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"slot.insert","strip":1,"slot":8,"plugin":"x:tune"})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"strip.set","strip":1,"name":"Voz","output":2,"stereo":true})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"key.set","letter":"D","acc":"b","scale":"minor"})", changed).find("error") == std::string::npos);
+  CHECK(api.handle(R"({"cmd":"scene.save","index":0,"name":"Tema 1"})", changed).empty());
+  auto sp = std::dynamic_pointer_cast<StateProc>(m.processor(1, 0));
+  CHECK(sp != nullptr);
+  if (sp) sp->hidden = bin;  // cambio hecho en la ventana del plugin, sin pasar por parámetros
+
+  Json st;
+  CHECK(Json::parse(api.state_message(), st, err));
+  CHECK(st.get("show").as_string().empty() && st.get("show_dirty").as_bool());
+  CHECK(api.handle(R"({"cmd":"show.save","name":"../malo"})", changed).find("inválido") != std::string::npos);
+  CHECK(api.handle(R"({"cmd":"show.save","name":"Fecha Rosario"})", changed).empty());
+  CHECK(std::filesystem::exists(dir + "/Fecha Rosario.dspshow"));
+  CHECK(Json::parse(api.state_message(), st, err));
+  CHECK(st.get("show").as_string() == "Fecha Rosario" && !st.get("show_dirty").as_bool());
+  CHECK(st.get("shows").size() == 1);
+
+  // Nuevo: vacía todo.
+  CHECK(api.handle(R"({"cmd":"show.new"})", changed).empty());
+  auto info = m.info();
+  CHECK(!info[1].slots[0].used && !info[1].slots[mixer::kPitchSlot].used && info[1].name != "Voz");
+  CHECK(Json::parse(api.state_message(), st, err));
+  CHECK(st.get("show").as_string().empty() && !st.get("key").get("set").as_bool());
+  CHECK(st.get("scenes").size() == 0 || st.get("scenes")[0].get("empty").as_bool(true));
+
+  // Abrir: vuelve todo, incluido el estado interno del plugin y el slot de afinación.
+  CHECK(api.handle(R"({"cmd":"show.open","name":"Fecha Rosario"})", changed).empty());
+  info = m.info();
+  CHECK(info[1].name == "Voz" && info[1].stereo && info[1].output == 2);
+  CHECK(info[1].slots[0].used && info[1].slots[mixer::kPitchSlot].used);
+  sp = std::dynamic_pointer_cast<StateProc>(m.processor(1, 0));
+  CHECK(sp && sp->hidden == bin);
+  CHECK(Json::parse(api.state_message(), st, err));
+  CHECK(st.get("key").get("letter").as_string() == "D" && st.get("key").get("acc").as_string() == "b");
+  CHECK(st.get("scenes")[0].get("name").as_string() == "Tema 1");
+  CHECK(!st.get("show_dirty").as_bool());
+
+  // Un cambio marca el show como modificado.
+  CHECK(api.handle(R"({"cmd":"strip.set","strip":0,"mute":true})", changed).empty());
+  CHECK(Json::parse(api.state_message(), st, err) && st.get("show_dirty").as_bool());
+
+  // Exportar e importar con otro nombre (pasar el show a otra compu).
+  Json ex;
+  CHECK(Json::parse(api.handle(R"({"cmd":"show.export","name":"Fecha Rosario"})", changed), ex, err));
+  CHECK(ex.get("type").as_string() == "show_data" && ex.get("name").as_string() == "Fecha Rosario");
+  CHECK(api.handle(R"({"cmd":"show.new"})", changed).empty());
+  Json imp = Json::object();
+  imp["cmd"] = "show.import";
+  imp["name"] = "Copia";
+  imp["data"] = ex.get("data").as_string();
+  CHECK(api.handle(imp.dump(), changed).empty());
+  sp = std::dynamic_pointer_cast<StateProc>(m.processor(1, 0));
+  CHECK(sp && sp->hidden == bin);
+  CHECK(api.list_shows().size() == 2);
+  imp["data"] = "{\"nada\":1}";
+  CHECK(api.handle(imp.dump(), changed).find("válido") != std::string::npos);
+  CHECK(api.handle(R"({"cmd":"show.delete","name":"Copia"})", changed).empty());
+  CHECK(api.list_shows().size() == 1);
+  CHECK(api.handle(R"({"cmd":"show.open","name":"No existe"})", changed).find("no existe") != std::string::npos);
+  std::filesystem::remove_all(dir);
+}
+
 int main() {
   test_json();
   test_ws_key();
@@ -515,6 +611,7 @@ int main() {
   test_mixer();
   test_api();
   test_key();
+  test_shows();
   test_server();
   TEST_MAIN_END();
 }

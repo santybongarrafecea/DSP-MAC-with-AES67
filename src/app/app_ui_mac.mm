@@ -276,7 +276,7 @@ static NSString* value_of(NSPopUpButton* p) {
 
 // ---------- Ventana del mixer (DSP Local) ----------
 
-@interface DspLocal : NSObject <NSWindowDelegate, WKNavigationDelegate>
+@interface DspLocal : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property(strong) NSWindow* window;
 @property(strong) WKWebView* web;
 @end
@@ -293,9 +293,12 @@ static NSString* value_of(NSPopUpButton* p) {
   self.window.delegate = self;
   self.window.minSize = NSMakeSize(640, 420);
   WKWebViewConfiguration* conf = [[WKWebViewConfiguration alloc] init];
+  // "Descargar" un show: la página manda el archivo y acá se elige dónde guardarlo.
+  [conf.userContentController addScriptMessageHandler:self name:@"dspSave"];
   self.web = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:conf];
   self.web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   self.web.navigationDelegate = self;
+  self.web.UIDelegate = self;  // prompt(), confirm() y elegir archivos, como en un navegador
   [self.window.contentView addSubview:self.web];
   [self.window center];
   [self.window setFrameAutosaveName:@"DspLocal"];
@@ -313,6 +316,62 @@ static NSString* value_of(NSPopUpButton* p) {
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
     [self load];
   });
+}
+// ---- Lo que un navegador hace solo y WKWebView deja en manos de la app ----
+- (void)webView:(WKWebView*)w runJavaScriptAlertPanelWithMessage:(NSString*)msg
+    initiatedByFrame:(WKFrameInfo*)f completionHandler:(void (^)(void))done {
+  NSAlert* a = [[NSAlert alloc] init];
+  a.messageText = msg;
+  [a runModal];
+  done();
+}
+- (void)webView:(WKWebView*)w runJavaScriptConfirmPanelWithMessage:(NSString*)msg
+    initiatedByFrame:(WKFrameInfo*)f completionHandler:(void (^)(BOOL))done {
+  NSAlert* a = [[NSAlert alloc] init];
+  a.messageText = msg;
+  [a addButtonWithTitle:@"Aceptar"];
+  [a addButtonWithTitle:@"Cancelar"];
+  done([a runModal] == NSAlertFirstButtonReturn);
+}
+- (void)webView:(WKWebView*)w runJavaScriptTextInputPanelWithPrompt:(NSString*)msg
+    defaultText:(NSString*)def initiatedByFrame:(WKFrameInfo*)f completionHandler:(void (^)(NSString*))done {
+  NSAlert* a = [[NSAlert alloc] init];
+  a.messageText = msg;
+  [a addButtonWithTitle:@"Aceptar"];
+  [a addButtonWithTitle:@"Cancelar"];
+  NSTextField* tf = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];
+  tf.stringValue = def ? def : @"";
+  a.accessoryView = tf;
+  [a.window setInitialFirstResponder:tf];
+  done([a runModal] == NSAlertFirstButtonReturn ? tf.stringValue : nil);
+}
+- (void)webView:(WKWebView*)w runOpenPanelWithParameters:(WKOpenPanelParameters*)params
+    initiatedByFrame:(WKFrameInfo*)f completionHandler:(void (^)(NSArray<NSURL*>*))done {
+  NSOpenPanel* p = [NSOpenPanel openPanel];
+  p.canChooseFiles = YES;
+  p.canChooseDirectories = NO;
+  p.allowsMultipleSelection = params.allowsMultipleSelection;
+  [p beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+    done(r == NSModalResponseOK ? p.URLs : nil);
+  }];
+}
+- (void)userContentController:(WKUserContentController*)uc didReceiveScriptMessage:(WKScriptMessage*)m {
+  if (![m.name isEqualToString:@"dspSave"] || ![m.body isKindOfClass:[NSDictionary class]]) return;
+  NSDictionary* d = (NSDictionary*)m.body;
+  NSString* name = [d[@"name"] isKindOfClass:[NSString class]] ? d[@"name"] : @"Show.dspshow";
+  NSString* data = [d[@"data"] isKindOfClass:[NSString class]] ? d[@"data"] : @"";
+  NSSavePanel* p = [NSSavePanel savePanel];
+  p.nameFieldStringValue = name;
+  [p beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+    if (r != NSModalResponseOK || !p.URL) return;
+    NSError* err = nil;
+    if (![data writeToURL:p.URL atomically:YES encoding:NSUTF8StringEncoding error:&err]) {
+      NSAlert* a = [[NSAlert alloc] init];
+      a.messageText = @"No se pudo guardar el archivo";
+      a.informativeText = err.localizedDescription ?: @"";
+      [a runModal];
+    }
+  }];
 }
 // DSP Local: cerrar la ventana del mixer cierra la app.
 - (BOOL)windowShouldClose:(NSWindow*)w {

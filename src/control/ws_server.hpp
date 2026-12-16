@@ -16,6 +16,8 @@ namespace dspaes::control {
 // Clave de respuesta del handshake (RFC 6455): base64(sha1(key + GUID)).
 std::string websocket_accept_key(const std::string& client_key);
 std::string base64_encode(const uint8_t* data, size_t len);
+// false si el texto no es base64 válido.
+bool base64_decode(const std::string& text, std::string& out);
 void sha1(const uint8_t* data, size_t len, uint8_t out[20]);
 
 struct StaticFile {

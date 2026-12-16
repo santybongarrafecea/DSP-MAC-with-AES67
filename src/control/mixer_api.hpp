@@ -11,6 +11,13 @@
 //   catalog                                    -> {"type":"catalog", plugins:[...]}
 //   scene.save    {index, name?}
 //   scene.recall  {index}
+//   show.list                                  -> {"type":"shows", items:[nombres], current}
+//   show.save     {name}      guarda todo (canales, plugins con su estado completo, ruteo,
+//                             estéreo, tonalidad y escenas) en <carpeta de shows>/<name>.dspshow
+//   show.open     {name}      show.new (vacía todo)      show.delete {name}
+//   show.export   {name?}                      -> {"type":"show_data", name, data}  (el show actual
+//                                                 si no hay name; data = texto del archivo)
+//   show.import   {name, data}                 guarda el archivo recibido y lo abre
 //   key.set       {letter:"C".."B", acc:""|"#"|"b", scale:"major"|"minor"|"chromatic"|...}
 //                 tonalidad global: se aplica a los plugins del slot de pitch (slot 8) de todos
 //                 los canales -> {"type":"key_result", results:[{strip, plugin, ok, detail}]}
@@ -41,6 +48,11 @@ class MixerApi {
   void set_info(util::Json info) { info_ = std::move(info); }  // block, tasa, etc.
   // Archivo de estado: se carga al arrancar y se guarda después de cada cambio.
   void set_state_file(std::string path) { state_file_ = std::move(path); }
+  // Carpeta de los archivos de show (.dspshow). Se crea si no existe.
+  void set_shows_dir(std::string path) { shows_dir_ = std::move(path); }
+  // Guarda el archivo de estado si quedó algo pendiente (los cambios de parámetros se
+  // juntan y se guardan una vez por segundo).
+  void flush_save();
   // Plugins que no se pudieron escanear (ruta y motivo), para mostrarlos en la UI.
   void set_failed_plugins(std::vector<std::pair<std::string, std::string>> f) { failed_ = std::move(f); }
 
@@ -52,23 +64,38 @@ class MixerApi {
   std::string meters_message();
   std::string catalog_message() const;
 
-  util::Json snapshot() const;  // configuración guardable (sin meters)
+  util::Json snapshot() const;  // configuración guardable (sin meters), con el estado de cada plugin
   bool apply(const util::Json& snap, std::string& error);  // carga una configuración
 
   bool load_file(std::string& error);
   bool save_file(std::string& error) const;
+
+  // Archivos de show.
+  std::vector<std::string> list_shows() const;
+  bool save_show(const std::string& name, std::string& error);
+  bool open_show(const std::string& name, std::string& error);
+  bool import_show(const std::string& name, const std::string& data, std::string& error);
+  void new_show();
 
  private:
   util::Json strips_json() const;
   util::Json key_json() const;
   util::Json apply_key_to(int strip);  // {strip, plugin, ok, detail}; null si no hay plugin
   util::Json apply_key_all();
+  util::Json file_json() const;                      // estado + escenas, como se guarda
+  bool apply_file_json(const util::Json& j, std::string& error);
+  std::string show_path(const std::string& name, std::string& error) const;
 
   mixer::Mixer& mixer_;
   std::vector<std::string> input_labels_;
   std::vector<std::string> output_labels_;
   util::Json info_;
   std::string state_file_;
+  std::string shows_dir_;
+  std::string show_name_;        // show abierto ("" = sin guardar)
+  bool show_dirty_ = false;      // cambios desde el último guardado del show
+  bool save_pending_ = false;
+  util::Json defaults_;          // configuración inicial, para "Nuevo"
   std::vector<std::pair<std::string, std::string>> failed_;
   struct Scene {
     std::string name;

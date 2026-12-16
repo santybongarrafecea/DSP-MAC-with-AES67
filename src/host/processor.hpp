@@ -34,6 +34,10 @@ class Processor {
   virtual float get_param(uint32_t /*id*/) const { return 0; }
   // Texto del valor tal como lo muestra el plugin ("-6.0 dB", "Off"). Vacío si no lo da.
   virtual std::string param_text(uint32_t /*id*/, float /*value*/) const { return ""; }
+  // Estado completo del plugin (todo lo que guarda un DAW en la sesión, no solo los
+  // parámetros): bytes opacos. Fuera del hilo de audio. false si no lo soporta.
+  virtual bool get_state(std::string& /*blob*/) const { return false; }
+  virtual bool set_state(const std::string& /*blob*/) { return false; }
   virtual NativeKind native_kind() const { return NativeKind::None; }
   virtual void* native_handle() const { return nullptr; }  // AudioUnit o IEditController*
 };

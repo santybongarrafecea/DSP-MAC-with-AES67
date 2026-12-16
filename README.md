@@ -245,6 +245,21 @@ escala ("Scale") y el valor cuyo texto coincide ("C#", "Db", "Minor"...). Abajo 
 cuáles funcionó. La tonalidad se guarda en las escenas (cada canción puede tener la suya) y un
 afinador nuevo la toma al cargarse. En modo demo hay un "Demo Tune" para probarlo.
 
+## Archivos de show
+
+Arriba a la izquierda, **SHOW** muestra el show abierto (con • si tiene cambios sin guardar).
+
+- **Guardar show** guarda todo con el nombre actual (la primera vez pide un nombre).
+- Tocando el nombre se abre la lista: abrir un show, **Nuevo** (vacía todo), **Guardar como…**,
+  **Descargar** (baja un archivo `.dspshow` para llevarlo a otra compu) y **Subir archivo…**.
+- El show guarda canales (nombre, entrada, salidas, ST, mute, bypass, grupo de delay), cada plugin
+  con su **estado completo** (lo mismo que guarda Logic: el ClassInfo de los AU y el estado del
+  componente y del controlador en VST3, así que entra lo que se toca en la ventana del plugin),
+  el slot de afinación, la tonalidad y las escenas.
+- Los shows quedan en `~/Library/Application Support/DSP AES67/shows/` (en Linux
+  `~/.config/dsp-aes67/shows/`); se puede cambiar con `--shows-dir`.
+- Aparte, el estado actual se sigue guardando solo en `mixer.json` y se recupera al reiniciar.
+
 ## Próximas fases
 
 5. Pruebas de horas sin clicks y medición de latencia real con la CL5.
