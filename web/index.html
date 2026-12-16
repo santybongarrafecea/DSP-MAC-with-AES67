@@ -159,7 +159,7 @@ function toast(msg) {
   const t = document.createElement('div');
   t.className = 'toast'; t.textContent = msg;
   document.body.appendChild(t);
-  setTimeout(() => t.remove(), 4000);
+  setTimeout(() => t.remove(), Math.min(15000, 4000 + msg.length * 40));
 }
 
 function connect() {

@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -439,6 +440,19 @@ bool start_editor_stream(const Processor* p, int fps, int max_width, float quali
                                                 }];
   };
 
+  // Sin permiso de "Grabación de pantalla", macOS no deja capturar la ventana tal como se ve y
+  // la alternativa sale en blanco con los plugins que dibujan con Metal/OpenGL (casi todos los
+  // Waves). Se pide el permiso (macOS muestra el aviso la primera vez) y se avisa en la UI.
+  if (!CGPreflightScreenCaptureAccess()) {
+    CGRequestScreenCaptureAccess();
+    error = "Falta el permiso de Grabación de pantalla. Activalo para la app desde la que corre el "
+            "programa (Terminal, por ejemplo) en Configuración del Sistema > Privacidad y seguridad > "
+            "Grabación de pantalla y audio del sistema, y después reiniciá el programa. Mientras tanto "
+            "algunos plugins se van a ver en blanco.";
+    std::fprintf(stderr, "Ventana del plugin: %s\n", error.c_str());
+    start_fallback();
+    return true;
+  }
   if (@available(macOS 12.3, *)) {
     // ScreenCaptureKit: captura la ventana tal como se ve (incluye OpenGL/Metal). La primera
     // vez macOS pide permiso de "Grabación de pantalla"; si se niega, se usa la alternativa.
@@ -459,6 +473,8 @@ bool start_editor_stream(const Processor* p, int fps, int max_width, float quali
           if (w.windowID == wid) target = w;
         }
         if (err || !target) {
+          std::fprintf(stderr, "Ventana del plugin: ScreenCaptureKit no la encuentra (%s); uso la captura alternativa\n",
+                       err ? err.localizedDescription.UTF8String : "sin ventana");
           start_fallback();
           return;
         }
@@ -493,7 +509,12 @@ bool start_editor_stream(const Processor* p, int fps, int max_width, float quali
         ed.stream = stream;
         ed.output = out;
         [stream startCaptureWithCompletionHandler:^(NSError* startErr) {
-          if (!startErr) return;
+          if (!startErr) {
+            std::fprintf(stderr, "Ventana del plugin: transmitiendo con ScreenCaptureKit\n");
+            return;
+          }
+          std::fprintf(stderr, "Ventana del plugin: ScreenCaptureKit falló (%s); uso la captura alternativa\n",
+                       startErr.localizedDescription.UTF8String);
           dispatch_async(dispatch_get_main_queue(), ^{
             auto it3 = g_editors.find(key);
             if (it3 == g_editors.end() || it3->second->sink != sink) return;

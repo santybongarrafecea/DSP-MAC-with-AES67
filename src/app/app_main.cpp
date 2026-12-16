@@ -643,7 +643,7 @@ int run_app(Edition edition, int argc, char** argv) {
         // Ver la ventana del plugin en el navegador: se abre en la Mac y se transmite.
         const int st = m.get("strip").as_int(-1), sl = m.get("slot").as_int(-1);
         const bool on = m.get("on").as_bool(true);
-        std::string reply;
+        std::string reply, warning;
         host::run_on_main([&] {
           auto p = mix.processor(st, sl);
           if (!p) {
@@ -665,6 +665,7 @@ int run_app(Edition edition, int argc, char** argv) {
               reply = e;
               return;
             }
+            warning = e;  // por ejemplo, falta el permiso de grabación de pantalla
           }
           std::lock_guard<std::mutex> lk(views_mu);
           if (on) views[id] = {st, sl};
@@ -677,6 +678,12 @@ int run_app(Edition edition, int argc, char** argv) {
           Json j = Json::object();
           j["type"] = "error";
           j["message"] = reply;
+          server.send(id, j.dump());
+        }
+        if (!warning.empty()) {
+          Json j = Json::object();
+          j["type"] = "error";
+          j["message"] = warning;
           server.send(id, j.dump());
         }
         if (on && reply.empty()) server.broadcast(api.state_message());
