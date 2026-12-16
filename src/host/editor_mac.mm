@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -417,9 +419,13 @@ bool start_editor_stream(const Processor* p, int fps, int max_width, float quali
   e.sink->quality = quality;
   fps = std::max(1, std::min(fps, 30));
 
-  auto start_fallback = [&e, fps]() {
+  const Processor* key = p;
+  auto start_fallback = [key, fps]() {
     // Dibuja la vista en memoria. No necesita permisos, pero algunos plugins que dibujan
     // con OpenGL o Metal pueden salir en negro.
+    auto itf = g_editors.find(key);
+    if (itf == g_editors.end() || !itf->second->sink || itf->second->timer) return;
+    Editor& e = *itf->second;
     std::shared_ptr<FrameSink> sink = e.sink;
     NSWindow* w = e.window;
     e.timer = [NSTimer scheduledTimerWithTimeInterval:1.0 / fps
@@ -456,11 +462,19 @@ bool start_editor_stream(const Processor* p, int fps, int max_width, float quali
   if (@available(macOS 12.3, *)) {
     // ScreenCaptureKit: captura la ventana tal como se ve (incluye OpenGL/Metal). La primera
     // vez macOS pide permiso de "Grabación de pantalla"; si se niega, se usa la alternativa.
+    // La ventana tiene que estar en pantalla y dibujada antes de capturarla: recién abierta,
+    // ScreenCaptureKit todavía no la lista. Se la trae al frente y se reintenta unos segundos
+    // antes de recurrir a la captura alternativa (que con Waves sale en blanco).
+    [e.window orderFrontRegardless];
+    [e.window displayIfNeeded];
     const CGWindowID wid = CGWindowID(e.window.windowNumber);
     const NSSize pts = e.window.contentView.bounds.size;
     const CGFloat scale = e.window.backingScaleFactor;
     std::shared_ptr<FrameSink> sink = e.sink;
-    const Processor* key = p;
+    auto attempt = std::make_shared<std::function<void(int)>>();
+    std::weak_ptr<std::function<void(int)>> weak_attempt = attempt;
+    *attempt = [=](int n) {
+    auto again = weak_attempt.lock();
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO
                                                onScreenWindowsOnly:NO
                                                  completionHandler:^(SCShareableContent* content, NSError* err) {
@@ -471,6 +485,12 @@ bool start_editor_stream(const Processor* p, int fps, int max_width, float quali
         SCWindow* target = nil;
         for (SCWindow* w in content.windows) {
           if (w.windowID == wid) target = w;
+        }
+        if ((err || !target) && n < 20 && again) {
+          dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            (*again)(n + 1);
+          });
+          return;
         }
         if (err || !target) {
           std::fprintf(stderr, "Ventana del plugin: ScreenCaptureKit no la encuentra (%s); uso la captura alternativa\n",
@@ -525,6 +545,11 @@ bool start_editor_stream(const Processor* p, int fps, int max_width, float quali
         }];
       });
     }];
+    };
+    // Primer intento con un instante de margen para que la ventana se dibuje.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      (*attempt)(0);
+    });
   } else {
     start_fallback();
   }
