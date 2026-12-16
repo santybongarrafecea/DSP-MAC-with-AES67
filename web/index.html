@@ -135,6 +135,7 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .viewer .stage { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; overflow: auto; outline: none; }
 .viewer img { max-width: 100%; max-height: 100%; touch-action: none; user-select: none; -webkit-user-drag: none; cursor: default; background: #222; }
 .viewer .wait { color: #ddd; font-size: 13px; }
+.slot .lat { flex: 0 0 auto; font-size: 9px; color: #444; font-variant-numeric: tabular-nums; }
 .slot .ld { flex: 0 0 14px; height: 14px; border: 1px solid var(--dark); background: var(--lv0); }
 .slot.off { background: var(--btn-off); color: #555; }
 .slot.off .ld { background: var(--btn-off); }
@@ -185,7 +186,7 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
   </div>
 </header>
 <div class="legend">
-  <span>USO DE DSP Y LATENCIA</span>
+  <span title="El color es el uso de procesador de cada plugin (porcentaje de un núcleo, en tiempo real). El número en gris es su latencia en muestras; sin número = 0 muestras.">USO DE DSP <span style="font-weight:400;color:#444">(latencia en muestras: número gris)</span></span>
   <span class="sw"><span class="sq" style="background:var(--lv1)"></span>Bajo</span>
   <span class="sw"><span class="sq" style="background:var(--lv2)"></span>Medio</span>
   <span class="sw"><span class="sq" style="background:var(--lv3)"></span>Alto</span>
@@ -214,14 +215,11 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 'use strict';
 // ---- Umbrales de color (uso de DSP como fracción del tiempo real; latencia en muestras) ----
 const SLOT_LOAD = [0.02, 0.05, 0.10];
-const SLOT_LAT = [0, 64, 480];
 const STRIP_LOAD = [0.05, 0.15, 0.30];
-const STRIP_LAT = [0, 128, 960];
 const GROUP_COLORS = ['var(--lv0)', 'var(--g1)', 'var(--g2)', 'var(--g3)'];
 const SCENE_COUNT = 8;
 
 function level(v, t) { return v <= t[0] ? 1 : v <= t[1] ? 2 : v <= t[2] ? 3 : 4; }
-function latLevel(v, t) { return v <= t[0] ? 1 : v <= t[1] ? 2 : v <= t[2] ? 3 : 4; }
 function lv(n) { return 'var(--lv' + n + ')'; }
 
 let ws = null, state = null, catalog = [], failedPlugins = [], selScene = 0;
@@ -334,8 +332,9 @@ function render() {
         pw.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 1.2v4.3"/><path d="M3.3 3a4 4 0 1 0 5.4 0"/></svg>';
         pw.onclick = () => send({ cmd: 'slot.bypass', strip: i, slot: j, value: !p.bypass });
         b.className = 'slot' + (off ? ' off' : '');
-        b.innerHTML = '<span class="nm"></span><span class="ld"></span>';
+        b.innerHTML = '<span class="nm"></span><span class="lat"></span><span class="ld"></span>';
         b.querySelector('.nm').textContent = p.name;
+        if (p.latency) b.querySelector('.lat').textContent = p.latency;
         b.title = p.name + (p.gui && state.info && state.info.editor ? ' · tocá para abrir su interfaz' : ' · tocá para ver sus parámetros') + (p.latency ? ' · latencia ' + (p.latency / state.sample_rate * 1000).toFixed(2) + ' ms' : '');
         e.loads[j] = { node: b.querySelector('.ld'), lat: p.latency, off };
         let timer = null, long = false;
@@ -474,9 +473,12 @@ function updateMeters(m) {
       const load = m.load[i][j] || 0;
       if (ld.off) { ld.node.style.background = ''; return; }
       sum += load;
-      ld.node.style.background = lv(Math.max(level(load, SLOT_LOAD), latLevel(ld.lat, SLOT_LAT)));
+      // El color es solo el uso de DSP; la latencia va aparte, como número.
+      ld.node.style.background = lv(level(load, SLOT_LOAD));
+      ld.node.title = 'DSP ' + (load * 100).toFixed(1) + '% de un núcleo · latencia ' + (ld.lat || 0) + ' muestras';
     });
-    e.total.style.background = e.anyUsed ? lv(Math.max(level(sum, STRIP_LOAD), latLevel(e.lat, STRIP_LAT))) : lv(0);
+    e.total.style.background = e.anyUsed ? lv(level(sum, STRIP_LOAD)) : lv(0);
+    e.total.title = 'Uso total del canal: ' + (sum * 100).toFixed(1) + '% de un núcleo · latencia ' + (e.lat || 0) + ' muestras';
   });
   const chip = document.getElementById('chip-dsp');
   chip.textContent = 'DSP';
