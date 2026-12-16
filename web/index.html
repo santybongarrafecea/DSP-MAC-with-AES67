@@ -145,7 +145,7 @@ select.input { height: 30px; width: 100%; border: 1px solid var(--line); backgro
 .name input { width: 100%; border: 0; background: transparent; text-align: center; font-weight: 700; padding: 0; }
 .bottom { display: flex; gap: 4px; align-items: stretch; }
 .grp { flex: 0 0 44px; height: 24px; padding: 0; border: 1px solid var(--dark); background: var(--lv0); font-size: 10px; font-weight: 600; }
-.total { flex: 1 1 auto; border: 1px solid var(--dark); background: var(--lv0); }
+.total { flex: 1 1 auto; border: 1px solid var(--dark); background: var(--lv0); display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; color: #111; white-space: nowrap; overflow: hidden; }
 .hint { color: #333; }
 /* Menús */
 .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; z-index: 10; }
@@ -403,7 +403,10 @@ function render() {
     g.title = s.comp ? 'Se retrasa ' + (s.comp / state.sample_rate * 1000).toFixed(2) + ' ms para alinearse con su grupo' : 'Grupo de delay';
     g.onclick = () => send({ cmd: 'strip.set', strip: i, group: (s.group + 1) % (state.groups + 1) });
     const tot = div('total'); tot.title = 'Uso total del canal';
-    e.total = tot; e.lat = s.latency; e.anyUsed = s.slots.some((p) => p && !p.bypass && !s.bypass);
+    // Latencia total del canal en muestras: plugins + lo que suma su grupo de delay.
+    const totLat = (s.latency || 0) + (s.comp || 0);
+    tot.textContent = totLat + ' smp';
+    e.total = tot; e.lat = s.latency; e.comp = s.comp || 0; e.anyUsed = s.slots.some((p) => p && !p.bypass && !s.bypass);
     c7.appendChild(g); c7.appendChild(tot); place(c7, i, 'bottom');
   });
 
@@ -478,7 +481,9 @@ function updateMeters(m) {
       ld.node.title = 'DSP ' + (load * 100).toFixed(1) + '% de un núcleo · latencia ' + (ld.lat || 0) + ' muestras';
     });
     e.total.style.background = e.anyUsed ? lv(level(sum, STRIP_LOAD)) : lv(0);
-    e.total.title = 'Uso total del canal: ' + (sum * 100).toFixed(1) + '% de un núcleo · latencia ' + (e.lat || 0) + ' muestras';
+    const tl = (e.lat || 0) + e.comp;
+    e.total.title = 'Uso total del canal: ' + (sum * 100).toFixed(1) + '% de un núcleo · latencia ' + tl + ' muestras (' +
+      (tl / state.sample_rate * 1000).toFixed(2) + ' ms)' + (e.comp ? ': ' + (e.lat || 0) + ' de plugins + ' + e.comp + ' del grupo de delay' : '');
   });
   const chip = document.getElementById('chip-dsp');
   chip.textContent = 'DSP';
