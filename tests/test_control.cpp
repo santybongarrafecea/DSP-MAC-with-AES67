@@ -710,7 +710,10 @@ void test_copy() {
   // El medidor informa el uso del motor y los cortes.
   const std::string mm = api.meters_message();
   CHECK(mm.find("\"engine\"") != std::string::npos && mm.find("\"overruns\"") != std::string::npos &&
-        mm.find("\"process_cpu\"") != std::string::npos);
+        mm.find("\"process_cpu\"") != std::string::npos && mm.find("\"cores\"") != std::string::npos);
+#if defined(__APPLE__) || defined(__linux__)
+  CHECK(mm.find("\"system_cpu\"") != std::string::npos);
+#endif
 }
 
 void test_shows() {

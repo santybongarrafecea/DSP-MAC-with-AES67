@@ -35,6 +35,9 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .chip { padding: 6px 8px; border: 1px solid var(--line); background: var(--btn); }
 .chip.ok { background: var(--accent); border-color: var(--dark); font-weight: 600; }
+.chip.cpubar { position: relative; display: inline-block; min-width: 72px; white-space: nowrap; text-align: left; overflow: hidden; }
+.chip.cpubar .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--lv1); transition: width .25s; }
+.chip.cpubar .txt { position: relative; }
 .chip.bad { background: var(--lv4); color: #fff; border-color: var(--dark); font-weight: 600; }
 .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 11px; color: #222; }
 .legend .sw { display: inline-flex; align-items: center; gap: 5px; }
@@ -217,7 +220,8 @@ body.phone[data-page=canal] .slot, body.phone[data-page=canal] .tbtn, body.phone
   <div class="chips">
     <span class="chip" id="chip-rate">–</span>
     <span class="chip" id="chip-io">–</span>
-    <span class="chip" id="chip-dsp" title="Uso del DSP">CPU –</span>
+    <span class="chip cpubar" id="chip-cpu" title="CPU de toda la computadora"><span class="fill"></span><span class="txt">CPU –</span></span>
+    <span class="chip cpubar" id="chip-dsp" title="CPU que usa el DSP"><span class="fill"></span><span class="txt">DSP –</span></span>
     <span class="chip" id="chip-ptp">PTP –</span>
     <button class="hbtn" id="audio-btn" title="Elegir placa o red AES67, buffer y MIDI">Audio y MIDI</button>
   </div>
@@ -552,19 +556,41 @@ function updateMeters(m) {
   updateCpu(m, dspTotal);
 }
 
-// Uso del motor: % del tiempo de cada buffer que se usa para procesar. Arriba de 100% el buffer
-// no llega a tiempo y se corta el audio.
-let cpuOverruns = null, cpuToastAt = 0, cpuSmooth = 0;
+// Dos barras en la misma escala (100% = todos los núcleos de la computadora):
+// CPU = toda la computadora (todos los programas); DSP = solo este programa.
+// El color del DSP también se pone rojo si los buffers están por no llegar a tiempo (cortes).
+let cpuOverruns = null, cpuToastAt = 0, cpuSmooth = 0, sysSmooth = 0, dspSmooth = 0;
+function setBar(id, frac, label, color, title) {
+  const chip = document.getElementById(id);
+  const f = chip.querySelector('.fill');
+  f.style.width = Math.min(100, Math.max(0, frac * 100)).toFixed(1) + '%';
+  f.style.background = color;
+  chip.querySelector('.txt').textContent = label;
+  chip.title = title;
+}
 function updateCpu(m, plugins) {
-  const chip = document.getElementById('chip-dsp');
-  if (m.engine === undefined) { chip.textContent = 'DSP'; chip.style.background = lv(level(plugins, [0.25, 0.5, 0.75])); return; }
+  const cores = m.cores || 1;
+  if (m.system_cpu !== undefined) {
+    sysSmooth = 0.7 * sysSmooth + 0.3 * m.system_cpu;
+    setBar('chip-cpu', sysSmooth, 'CPU ' + Math.round(sysSmooth * 100) + '%', lv(level(sysSmooth, [0.4, 0.6, 0.8])),
+      'CPU de toda la computadora (todos los programas): ' + (sysSmooth * 100).toFixed(1) + '% de ' + cores + ' núcleos');
+  } else {
+    setBar('chip-cpu', 0, 'CPU –', lv(1), 'No se pudo leer el uso de CPU de la computadora');
+  }
+  if (m.engine === undefined) {
+    setBar('chip-dsp', plugins / cores, 'DSP', lv(level(plugins, [0.25, 0.5, 0.75])), 'Uso de los plugins: ' + (plugins * 100).toFixed(1) + '% de un núcleo');
+    return;
+  }
   cpuSmooth = 0.7 * cpuSmooth + 0.3 * m.engine;
+  const share = (m.process_cpu || 0) / cores;  // parte de toda la computadora que usa el DSP
+  dspSmooth = 0.7 * dspSmooth + 0.3 * share;
   const peak = m.engine_peak || 0;
-  chip.textContent = 'CPU ' + Math.round(cpuSmooth * 100) + '%';
-  chip.style.background = lv(Math.max(level(cpuSmooth, [0.3, 0.5, 0.7]), level(peak, [0.6, 0.8, 0.95])));
-  chip.title = 'Uso del DSP: ' + (cpuSmooth * 100).toFixed(1) + '% del tiempo de cada buffer (peor buffer reciente ' +
-    (peak * 100).toFixed(0) + '%)\nPlugins: ' + (plugins * 100).toFixed(1) + '% de un núcleo\nCPU de todo el programa: ' +
-    ((m.process_cpu || 0) * 100).toFixed(0) + '% de un núcleo\nCortes de audio desde que arrancó: ' + (m.overruns || 0);
+  const color = lv(Math.max(level(dspSmooth, [0.4, 0.6, 0.8]), level(cpuSmooth, [0.3, 0.5, 0.7]), level(peak, [0.6, 0.8, 0.95])));
+  setBar('chip-dsp', dspSmooth, 'DSP ' + Math.round(dspSmooth * 100) + '%', color,
+    'CPU que usa el DSP: ' + (dspSmooth * 100).toFixed(1) + '% de toda la computadora (' +
+    ((m.process_cpu || 0) * 100).toFixed(0) + '% de un núcleo)\nPlugins: ' + (plugins * 100).toFixed(1) + '% de un núcleo' +
+    '\nTiempo de cada buffer usado: ' + (cpuSmooth * 100).toFixed(1) + '% (peor buffer reciente ' + (peak * 100).toFixed(0) + '%)' +
+    '\nCortes de audio desde que arrancó: ' + (m.overruns || 0));
   if (cpuOverruns !== null && m.overruns > cpuOverruns && Date.now() - cpuToastAt > 5000) {
     cpuToastAt = Date.now();
     toast('Corte de audio: el DSP no llegó a tiempo (' + m.overruns + ' en total). Subí el buffer o sacá algún plugin pesado.');
