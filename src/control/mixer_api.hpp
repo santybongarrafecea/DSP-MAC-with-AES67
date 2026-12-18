@@ -74,6 +74,8 @@ class MixerApi {
   std::string state_message() const;
   std::string meters_message();
   double process_cpu();
+  // Uso de CPU de toda la computadora (todos los programas), 0..1 del total de núcleos; -1 si no se puede leer.
+  double system_cpu();
   std::string catalog_message() const;
 
   util::Json snapshot() const;  // configuración guardable (sin meters), con el estado de cada plugin
@@ -127,6 +129,7 @@ class MixerApi {
   mutable std::mutex mutex_;  // comandos de a uno
   double cpu_last_ = 0;
   std::chrono::steady_clock::time_point cpu_last_wall_{};
+  unsigned long long sys_busy_last_ = 0, sys_total_last_ = 0;
 };
 
 }  // namespace dspaes::control

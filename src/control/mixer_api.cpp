@@ -1,6 +1,11 @@
 #include "control/mixer_api.hpp"
 
 #include <sys/resource.h>
+#include <thread>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_host.h>
+#endif
 
 #include <chrono>
 #include "control/key_sync.hpp"
@@ -139,6 +144,44 @@ double MixerApi::process_cpu() {
   return out;
 }
 
+namespace {
+// Contadores acumulados de CPU de toda la máquina (ticks ocupados y totales, sumando todos los núcleos).
+bool read_system_ticks(unsigned long long& busy, unsigned long long& total) {
+#ifdef __APPLE__
+  host_cpu_load_info_data_t info;
+  mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
+  if (host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, reinterpret_cast<host_info_t>(&info), &count) != KERN_SUCCESS)
+    return false;
+  const unsigned long long user = info.cpu_ticks[CPU_STATE_USER], sys = info.cpu_ticks[CPU_STATE_SYSTEM],
+                           nice = info.cpu_ticks[CPU_STATE_NICE], idle = info.cpu_ticks[CPU_STATE_IDLE];
+  busy = user + sys + nice;
+  total = busy + idle;
+  return true;
+#else
+  std::ifstream f("/proc/stat");
+  std::string cpu;
+  unsigned long long v[8] = {};
+  if (!(f >> cpu) || cpu != "cpu") return false;
+  for (auto& x : v) f >> x;  // user nice system idle iowait irq softirq steal
+  const unsigned long long idle = v[3] + v[4];
+  busy = v[0] + v[1] + v[2] + v[5] + v[6] + v[7];
+  total = busy + idle;
+  return total > 0;
+#endif
+}
+}  // namespace
+
+double MixerApi::system_cpu() {
+  unsigned long long busy = 0, total = 0;
+  if (!read_system_ticks(busy, total)) return -1;
+  double out = 0;
+  if (sys_total_last_ != 0 && total > sys_total_last_)
+    out = double(busy - sys_busy_last_) / double(total - sys_total_last_);
+  sys_busy_last_ = busy;
+  sys_total_last_ = total;
+  return std::clamp(out, 0.0, 1.0);
+}
+
 std::string MixerApi::meters_message() {
   const auto m = mixer_.read_meters();
   Json j = Json::object();
@@ -161,6 +204,10 @@ std::string MixerApi::meters_message() {
   j["engine_peak"] = std::round(double(m.engine_peak) * 1000.0) / 1000.0;
   j["overruns"] = double(m.overruns);
   j["process_cpu"] = std::round(process_cpu() * 1000.0) / 1000.0;
+  // CPU de toda la computadora (todos los programas), como fracción de todos los núcleos.
+  const double sys = system_cpu();
+  if (sys >= 0) j["system_cpu"] = std::round(sys * 1000.0) / 1000.0;
+  j["cores"] = double(std::max(1u, std::thread::hardware_concurrency()));
   return j.dump();
 }
 
