@@ -52,7 +52,7 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 .keypanel button { min-height: 32px; border: 1px solid var(--line); background: var(--btn); font-weight: 700; padding: 0 4px; }
 .keypanel button.on { background: var(--dark); color: #fff; }
 .keypanel .kscales button { font-weight: 600; text-align: left; padding: 0 8px; }
-.keypanel .tunebyp { width: 100%; margin: 2px 0 4px; min-height: 36px; border: 1px solid var(--dark); letter-spacing: .05em; }
+.keypanel .tunebyp { width: 100%; margin: 4px 0 0; min-height: 36px; border: 1px solid var(--dark); letter-spacing: .05em; }
 .keypanel .tunebyp.byp { background: var(--accent); }
 .keypanel .tunebyp:disabled { opacity: .45; }
 .keypanel .kres { margin-top: 10px; font-size: 11px; color: #222; }
@@ -241,9 +241,9 @@ body.phone[data-page=canal] .slot, body.phone[data-page=canal] .tbtn, body.phone
 <aside class="keypanel" aria-label="Tonalidad para los plugins de afinación">
   <div class="kt">TONALIDAD</div>
   <div class="kname" id="kname">–</div>
-  <button class="tunebyp" id="tunebyp" title="Bypassea solo los plugins de afinación (Tune) de todos los canales; el resto de los plugins sigue activo">BYPASS TUNE</button>
   <div class="klbl">Nota</div>
   <div class="kgrid" id="kroots"></div>
+  <button class="tunebyp" id="tunebyp" title="Bypassea solo los plugins de afinación (Tune) de todos los canales; el resto de los plugins sigue activo">BYPASS TUNE</button>
   <div class="klbl">Alteración</div>
   <div class="kacc" id="kacc"></div>
   <div class="klbl">Escala</div>
