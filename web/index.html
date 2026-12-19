@@ -52,6 +52,9 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 .keypanel button { min-height: 32px; border: 1px solid var(--line); background: var(--btn); font-weight: 700; padding: 0 4px; }
 .keypanel button.on { background: var(--dark); color: #fff; }
 .keypanel .kscales button { font-weight: 600; text-align: left; padding: 0 8px; }
+.keypanel .tunebyp { width: 100%; margin: 2px 0 4px; min-height: 36px; border: 1px solid var(--dark); letter-spacing: .05em; }
+.keypanel .tunebyp.byp { background: var(--accent); }
+.keypanel .tunebyp:disabled { opacity: .45; }
 .keypanel .kres { margin-top: 10px; font-size: 11px; color: #222; }
 .keypanel .kres .bad { color: #8a1c1c; }
 .slot.empty.pitch { font-size: 10px; font-weight: 700; letter-spacing: .05em; }
@@ -238,6 +241,7 @@ body.phone[data-page=canal] .slot, body.phone[data-page=canal] .tbtn, body.phone
 <aside class="keypanel" aria-label="Tonalidad para los plugins de afinación">
   <div class="kt">TONALIDAD</div>
   <div class="kname" id="kname">–</div>
+  <button class="tunebyp" id="tunebyp" title="Bypassea solo los plugins de afinación (Tune) de todos los canales; el resto de los plugins sigue activo">BYPASS TUNE</button>
   <div class="klbl">Nota</div>
   <div class="kgrid" id="kroots"></div>
   <div class="klbl">Alteración</div>
@@ -281,7 +285,7 @@ function connect() {
   ws.onmessage = (ev) => {
     if (typeof ev.data !== 'string') { onFrame(ev.data); return; }
     const m = JSON.parse(ev.data);
-    if (m.type === 'state') { state = m; render(); renderKey(); renderShow(); if (pendingToast && !state.show_dirty) { toast(pendingToast); pendingToast = null; } }
+    if (m.type === 'state') { state = m; render(); renderKey(); renderTuneBypass(); renderShow(); if (pendingToast && !state.show_dirty) { toast(pendingToast); pendingToast = null; } }
     else if (m.type === 'show_data') downloadShow(m);
     else if (m.type === 'key_result') showKeyResults(m.results);
     else if (m.type === 'meters') updateMeters(m);
@@ -1006,6 +1010,17 @@ function renderKey() {
   mk(document.getElementById('kacc'), KEY_ACC, keySel.acc, (v) => { keySel.acc = v; sendKey(); });
   mk(document.getElementById('kscales'), KEY_SCALES, keySel.scale, (v) => { keySel.scale = v; sendKey(); });
   showKeyResults(k.results || []);
+}
+// BYPASS TUNE: solo los plugins del slot de afinación, en todos los canales.
+function renderTuneBypass() {
+  const b = document.getElementById('tunebyp');
+  const tunes = state ? state.strips.map((s) => s.slots[state.pitch_slot]).filter((p) => p) : [];
+  const on = tunes.length > 0 && tunes.every((p) => p.bypass);
+  b.disabled = !tunes.length;
+  b.className = 'tunebyp' + (on ? ' byp' : '');
+  b.setAttribute('aria-pressed', String(on));
+  b.textContent = on ? 'TUNE EN BYPASS' : 'BYPASS TUNE';
+  b.onclick = () => send({ cmd: 'tune.bypass', value: !on });
 }
 function showKeyResults(res) {
   const box = document.getElementById('kres');

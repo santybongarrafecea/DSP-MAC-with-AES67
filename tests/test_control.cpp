@@ -648,6 +648,16 @@ void test_key() {
   CHECK(snap.get("key").get("letter").as_string() == "E");
   CHECK(snap.get("key").get("acc").as_string() == "b");
   CHECK(api.state_message().find("\"pitch_slot\":8") != std::string::npos);
+
+  // Bypass solo de la afinación: todos los afinadores, los demás plugins no.
+  CHECK(api.handle(R"({"cmd":"slot.insert","strip":0,"slot":0,"plugin":"x:double"})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"tune.bypass","value":true})", changed).empty());
+  auto inf = m.info();
+  CHECK(inf[0].slots[8].bypass && inf[2].slots[8].bypass && inf[3].slots[8].bypass);
+  CHECK(!inf[0].slots[0].bypass && !inf[0].bypass);
+  CHECK(api.handle(R"({"cmd":"tune.bypass","value":false})", changed).empty());
+  inf = m.info();
+  CHECK(!inf[0].slots[8].bypass && !inf[2].slots[8].bypass && !inf[3].slots[8].bypass);
 }
 
 void test_steps() {
