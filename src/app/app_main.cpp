@@ -19,14 +19,11 @@
 #include <thread>
 #include <vector>
 
-#include <arpa/inet.h>
-#include <ifaddrs.h>
-#include <net/if.h>
-#include <netinet/in.h>
 #include <unistd.h>
 
 #include "app/app_config.hpp"
 #include "app/latency_scan.hpp"
+#include "app/net_ifaces.hpp"
 #include "control/mixer_api.hpp"
 #include "control/web_assets.hpp"
 #include "control/ws_server.hpp"
@@ -79,25 +76,6 @@ void demo_inputs(std::vector<std::vector<float>>& in, uint64_t t0, uint32_t fram
       in[c][i] = float(base * env * std::sin(2 * M_PI * f * t));
     }
   }
-}
-
-
-struct NetIface {
-  std::string name, ip;
-};
-std::vector<NetIface> list_ifaces() {
-  std::vector<NetIface> out;
-  ifaddrs* ifa = nullptr;
-  if (getifaddrs(&ifa) != 0) return out;
-  for (auto* p = ifa; p; p = p->ifa_next) {
-    if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
-    if (p->ifa_flags & IFF_LOOPBACK) continue;
-    char buf[INET_ADDRSTRLEN];
-    inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(p->ifa_addr)->sin_addr, buf, sizeof buf);
-    out.push_back({p->ifa_name, buf});
-  }
-  freeifaddrs(ifa);
-  return out;
 }
 
 void print_devices() {
@@ -227,6 +205,11 @@ int run_app(Edition edition, int argc, char** argv) {
   };
   if (mode == "aes67" && cfg.iface.empty()) fail_start("falta elegir la interfaz de red (por ejemplo en0)");
 
+  // Buscar flujos y plugins puede tardar minutos la primera vez: mientras tanto, la app muestra
+  // una ventana con lo que está haciendo.
+  const bool app_windows = edition != Edition::Cli && gui && app_ui_supported();
+  if (app_windows) show_startup("Iniciando…");
+
   // ---- Flujos de entrada (AES67) ----
   if (start_error.empty() && mode == "aes67") [&] {
   for (const auto& path : rx_sdp_files) {
@@ -245,6 +228,7 @@ int run_app(Edition edition, int argc, char** argv) {
     if (!iface) {
       return fail_start("no encuentro una IPv4 en " + cfg.iface);
     }
+    if (app_windows) show_startup("Buscando la consola en la red AES67…");
     std::printf("Buscando flujos por SAP (hasta %.0f s)...\n", discover_s);
     std::fflush(stdout);
     auto all_found = [&](const std::vector<engine::DiscoveredStream>& seen) {
@@ -345,11 +329,15 @@ int run_app(Edition edition, int argc, char** argv) {
     so.cache_file = scan_cache;
     so.rescan = rescan;
     so.timeout_s = scan_timeout;
-    so.progress = [](const std::string& path, int done, int total) {
-      std::printf("  [%d/%d] %s\n", done, total, path.substr(path.find_last_of('/') + 1).c_str());
+    so.progress = [app_windows](const std::string& path, int done, int total) {
+      const std::string name = path.substr(path.find_last_of('/') + 1);
+      std::printf("  [%d/%d] %s\n", done, total, name.c_str());
+      if (app_windows)
+        show_startup("Revisando plugins (" + std::to_string(done) + " de " + std::to_string(total) + "): " + name);
       std::fflush(stdout);
     };
     std::printf("Buscando plugins VST3...\n");
+    if (app_windows) show_startup("Buscando plugins…");
     std::fflush(stdout);
     const auto rep = host::scan_plugins(so);
     std::vector<mixer::Vst3Found> found;
@@ -410,6 +398,7 @@ int run_app(Edition edition, int argc, char** argv) {
   api.set_info(info);
   api.set_state_file(state_file);
   api.set_shows_dir(shows_dir);
+  if (app_windows) show_startup("Cargando los canales y sus plugins…");
   {
     std::string err;
     if (!api.load_file(err)) std::fprintf(stderr, "Estado: %s (sigo con lo que se pudo cargar)\n", err.c_str());
@@ -861,7 +850,13 @@ int run_app(Edition edition, int argc, char** argv) {
       }
     };
     std::string err;
-    if (!server.start(http_bind, uint16_t(conf.http_port), cb, 50, err)) {
+    bool listening = server.start(http_bind, uint16_t(conf.http_port), cb, 50, err);
+    if (!listening && app_windows && ask_other_port(conf.http_port, err)) {
+      // Solo por esta vez: el puerto guardado en la configuración no cambia.
+      for (int p = conf.http_port + 1; !listening && p <= 65535 && p <= conf.http_port + 20; ++p)
+        listening = server.start(http_bind, uint16_t(p), cb, 50, err);
+    }
+    if (!listening) {
       std::fprintf(stderr,
                    "Control web: %s\n"
                    "  ¿Quedó otro aes67-dsp abierto? Cerralo, o usá otro puerto con --http-port 8081.\n",
@@ -882,14 +877,17 @@ int run_app(Edition edition, int argc, char** argv) {
   const auto start = std::chrono::steady_clock::now();
 
   // Ventanas de la app (DSP Server / DSP Local).
-  std::string local_ip = "localhost";
-  for (const auto& i : list_ifaces()) {
-    local_ip = i.ip;
-    break;
-  }
   UiHooks hooks;
   hooks.edition = edition;
-  hooks.url = "http://" + local_ip + ":" + std::to_string(server.port());
+  hooks.port = server.port();
+  hooks.addresses = [http_bind] {
+    auto all = reachable_ifaces(list_ifaces());
+    if (http_bind == "0.0.0.0") return all;
+    std::vector<NetIface> only;
+    for (const auto& i : all)
+      if (i.ip == http_bind) only.push_back(i);
+    return only;
+  };
   hooks.config = [&] { return conf; };
   hooks.devices = devices_json;
   hooks.apply = apply_config;
@@ -912,7 +910,6 @@ int run_app(Edition edition, int argc, char** argv) {
                   locked ? "enganchado" : "buscando reloj", s.ptp.sigma_ns / 1e3);
     return b;
   };
-  const bool app_windows = edition != Edition::Cli && gui && app_ui_supported();
 
   // En macOS el hilo principal atiende las ventanas de los plugins y los comandos.
   host::run_main_loop([&]() -> bool {

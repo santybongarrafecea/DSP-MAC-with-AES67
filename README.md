@@ -41,6 +41,19 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+## Instalable para Mac
+
+```sh
+./scripts/hacer_instalable.sh     # deja build-instalable/DSP-Server-<versión>.dmg
+```
+
+Sirve para Macs con Apple Silicon e Intel, desde macOS 12.3. El CI arma el mismo archivo en cada
+push (artefacto `instalable`). Para instalarlo: abrir el .dmg y arrastrar DSP Server a Aplicaciones.
+
+La app no está firmada con una cuenta de desarrollador de Apple. Si el .dmg se bajó con un
+navegador, la primera vez macOS la bloquea: hay que ir a Configuración del Sistema > Privacidad y
+seguridad y tocar **Abrir igualmente**.
+
 ## Probar contra la CL5
 
 1. En Dante Controller, en la CL5: pestaña **AES67 Config**, activar AES67 y reiniciar
@@ -227,8 +240,9 @@ el programa se reinicia solo y los canales y plugins quedan como estaban.
 
 En macOS también se compilan dos apps en `build/`:
 
-- **DSP Server.app**: no carga el mixer en la Mac. Solo muestra una ventanita para elegir audio
-  y MIDI, con el estado y la dirección del control web. Todo lo demás se hace desde el navegador.
+- **DSP Server.app**: no carga el mixer en la Mac. Muestra una ventana con la IP y el puerto para
+  conectarse (se actualiza sola si cambia la red), y desde ahí **Audio y MIDI…** para elegir la
+  placa. Todo lo demás se hace desde el navegador.
 - **DSP Local.app**: el mismo motor con el mixer en una ventana propia. Se puede usar desde el
   navegador al mismo tiempo.
 
