@@ -736,6 +736,14 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     }
   } else if (cmd == "slot.bypass") {
     ok = mixer_.set_slot_bypass(strip, slot, m.get("value").as_bool(), err);
+  } else if (cmd == "tune.bypass") {
+    // Bypass (o activación) de los plugins de afinación de todos los canales a la vez;
+    // los demás plugins no se tocan.
+    const bool v = m.get("value").as_bool();
+    const auto info = mixer_.info();
+    for (size_t i = 0; i < info.size() && ok; ++i)
+      if (info[i].slots[size_t(mixer::kPitchSlot)].used)
+        ok = mixer_.set_slot_bypass(int(i), mixer::kPitchSlot, v, err);
   } else if (cmd == "slot.param") {
     ok = mixer_.set_param(strip, slot, uint32_t(m.get("id").as_int()), float(m.get("value").as_number()),
                           err);

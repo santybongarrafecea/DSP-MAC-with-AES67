@@ -7,6 +7,7 @@
 //   slot.remove   {strip, slot}
 //   slot.move     {strip, from, to}
 //   slot.bypass   {strip, slot, value}
+//   tune.bypass   {value}     bypass solo de los plugins de afinación (slot 8) de todos los canales
 //   slot.params   {strip, slot}               -> {"type":"params", ...}
 //   slot.param    {strip, slot, id, value}
 //   catalog                                    -> {"type":"catalog", plugins:[...]}
