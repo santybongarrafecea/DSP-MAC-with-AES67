@@ -21,7 +21,11 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
   instalable:
+    # Solo en push: en los PR correría dos veces lo mismo.
+    if: github.event_name == 'push'
     runs-on: macos-latest
+    permissions:
+      contents: write  # para dejar el .dmg en un release borrador
     steps:
       - uses: actions/checkout@v4
       - name: Armar el .dmg
@@ -38,3 +42,11 @@ jobs:
         with:
           name: capturas
           path: capturas
+      # Borrador: solo lo ven los que tienen permiso de escritura en el repo. Queda el último armado.
+      - name: Dejarlo en el release borrador "instalable"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view instalable >/dev/null 2>&1 || gh release create instalable --draft --title "Instalable" --notes ""
+          gh release edit instalable --draft --title "Instalable (${GITHUB_REF_NAME})" --notes "Commit $GITHUB_SHA"
+          gh release upload instalable build-instalable/*.dmg capturas/*.png --clobber
