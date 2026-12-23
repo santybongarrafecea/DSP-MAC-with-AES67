@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
+# La misma versión mínima que declara Info.plist.in: sin esto, la app solo abriría en un macOS
+# igual o más nuevo que el de la Mac donde se compiló.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "12.3" CACHE STRING "Versión mínima de macOS")
 project(dsp_mac_aes67 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -73,7 +76,7 @@ set(VERSION_CPP ${CMAKE_BINARY_DIR}/version.cpp)
 add_custom_target(dsp_version
   COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${VERSION_CPP} -P ${CMAKE_SOURCE_DIR}/cmake/version.cmake
   BYPRODUCTS ${VERSION_CPP})
-add_library(dsp_app STATIC src/app/app_main.cpp src/app/app_config.cpp src/app/latency_scan.cpp tools/demo_plugins.cpp ${WEB_CPP} ${VERSION_CPP})
+add_library(dsp_app STATIC src/app/app_main.cpp src/app/app_config.cpp src/app/net_ifaces.cpp src/app/latency_scan.cpp tools/demo_plugins.cpp ${WEB_CPP} ${VERSION_CPP})
 add_dependencies(dsp_app dsp_version)
 target_include_directories(dsp_app PUBLIC src tools)
 target_link_libraries(dsp_app PUBLIC aes67_ptp)
@@ -81,7 +84,7 @@ target_compile_options(dsp_app PRIVATE -Wall -Wextra)
 if(APPLE)
   target_sources(dsp_app PRIVATE src/app/app_ui_mac.mm)
   set_source_files_properties(src/app/app_ui_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
-  target_link_libraries(dsp_app PUBLIC "-framework WebKit")
+  target_link_libraries(dsp_app PUBLIC "-framework WebKit" "-framework SystemConfiguration")
 else()
   target_sources(dsp_app PRIVATE src/app/app_ui_stub.cpp)
 endif()

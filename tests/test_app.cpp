@@ -8,6 +8,7 @@
 
 #include "app/app_config.hpp"
 #include "app/latency_scan.hpp"
+#include "app/net_ifaces.hpp"
 #include "engine/coreaudio_engine.hpp"
 #include "engine/midi_input.hpp"
 
@@ -60,6 +61,14 @@ int main(int argc, char** argv) {
   CHECK(d.iface == "en7" && d.rx.size() == 2 && d.rx[1] == "CL5 9-16");
   CHECK(d.midi_input == "*" && d.http_port == 8090);
   std::remove(path.c_str());
+
+  // Dónde conectarse: placas reales primero, sin DHCP al final, túneles de VPN afuera.
+  const auto ifs = app::reachable_ifaces({{"en5", "169.254.10.2"},
+                                          {"bridge100", "192.168.64.1"},
+                                          {"utun3", "10.8.0.2", true},
+                                          {"en0", "192.168.1.35"}});
+  CHECK(ifs.size() == 3);
+  CHECK(ifs.size() == 3 && ifs[0].name == "en0" && ifs[1].name == "bridge100" && ifs[2].name == "en5");
 
   // Valores inválidos vuelven a los de por defecto.
   util::Json j;

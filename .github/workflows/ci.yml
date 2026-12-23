@@ -19,3 +19,34 @@ jobs:
         run: cmake --build build --parallel
       - name: Tests
         run: ctest --test-dir build --output-on-failure
+
+  instalable:
+    # Solo en push: en los PR correría dos veces lo mismo.
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    permissions:
+      contents: write  # para dejar el .dmg en un release borrador
+    steps:
+      - uses: actions/checkout@v4
+      - name: Armar el .dmg
+        run: ./scripts/hacer_instalable.sh
+      - name: Instalarlo y abrirlo
+        run: ./scripts/probar_instalable.sh build-instalable/*.dmg capturas
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instalable
+          path: build-instalable/*.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas
+          path: capturas
+      # Borrador: solo lo ven los que tienen permiso de escritura en el repo. Queda el último armado.
+      - name: Dejarlo en el release borrador "instalable"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view instalable >/dev/null 2>&1 || gh release create instalable --draft --title "Instalable" --notes ""
+          gh release edit instalable --draft --title "Instalable (${GITHUB_REF_NAME})" --notes "Commit $GITHUB_SHA"
+          gh release upload instalable build-instalable/*.dmg capturas/*.png --clobber
