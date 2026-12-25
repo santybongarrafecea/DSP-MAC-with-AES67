@@ -1,0 +1,56 @@
+# Prototipo: de-feedback por aislamiento de voz
+
+Procesador para canales de voz que, en vez de perseguir frecuencias con filtros, estima qué
+parte del micrófono es la voz directa y baja el resto (PA, sala, escenario). Está fuera del
+mixer a propósito: es para decidir de oído si vale la pena integrarlo.
+
+## Cómo funciona
+
+- `src/defeedback.hpp`: el procesador, sin dependencias ni reservas de memoria al procesar.
+  La red mira las últimas 1024 muestras; el resultado se aplica como un ecualizador de fase
+  mínima que cambia cada 128 muestras. Trabaja en bloques de 64 a 48 kHz y no agrega latencia
+  a ese bloque (1,3 ms).
+- Una red recurrente chica (dos GRU, unos 390 mil parámetros) da cada 2,7 ms una ganancia por
+  banda, en 94 bandas: de 47 Hz abajo y cada vez más anchas hacia los agudos. Corre en la CPU.
+- Dos controles, graves y agudos: 0 no hace nada, 1 es lo que estima la red, 2 es más agresivo.
+- `src/sim.cpp`: simula el lazo completo micrófono, proceso, PA, sala y otra vez micrófono.
+  Se usa para entrenar y para medir.
+
+## Resultado (2026-12-25)
+
+32 escenas simuladas, con voces y salas que no se usaron para entrenar (`train/evaluate.py`), medianas:
+
+- Margen antes de que el acople se descontrole: 12 dB más que sin proceso (peor escena: 2 dB).
+- Margen con la voz todavía limpia (10 dB sobre el error): solo 1 dB más. Mientras la voz
+  suena por encima del punto de acople, queda un tono debajo. Es lo que falta resolver.
+- Voz sola, sin acople: pasa casi intacta (error 34 dB por debajo).
+
+No está probado con un micrófono y un PA reales. Se probó sumar un corte fijo donde el acople
+insiste, con reglas a mano, y ensuciaba la voz: se descartó.
+
+## Usarlo
+
+El modelo entrenado no está en el repositorio, por la licencia de los datos (ver abajo).
+
+```sh
+cmake -S . -B build && cmake --build build
+./build/defeedback model.bin entrada.wav salida.wav        # WAV a 48 kHz
+./build/defeedback model.bin entrada.wav salida.wav 0.7 1  # graves 0,7 y agudos 1
+./build/defeedback model.bin --medir                       # latencia y CPU
+```
+
+## Entrenar y medir
+
+Datos: [OpenSLR 61](https://www.openslr.org/61/) (`ar_female.zip`, `ar_male.zip`),
+[VocalSet](https://zenodo.org/records/10200775) (`vocalset.zip`) y
+[MUSDB18](https://zenodo.org/records/1117372) (`musdb18.zip`). MUSDB18 es solo para uso no
+comercial, así que un modelo entrenado con esto queda para uso personal.
+
+```sh
+pip install torch numpy scipy soundfile pyroomacoustics
+export DF_LIB=build/libsim.so   # .dylib en macOS
+python3 train/prepare.py zips datos
+python3 train/train.py datos corrida --minutes 60
+python3 train/evaluate.py datos corrida/model.bin
+python3 train/demo.py datos corrida/model.bin audios
+```
