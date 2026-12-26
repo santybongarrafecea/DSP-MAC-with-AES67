@@ -65,6 +65,19 @@ def normalize_loop(h):
     return (h / peak).astype(np.float32)
 
 
+def loop_peaks(h):
+    """Máximo de |H| alrededor de cada bin: cuánto realimenta la sala en esa banda."""
+    H = np.abs(np.fft.rfft(h, 65536))
+    H = np.append(H[: BINS * 64 - 32], np.zeros(64))
+    return np.array([H[max(0, k * 64 - 64) : k * 64 + 65].max() for k in range(BINS)], np.float32)
+
+
+def ideal_cut(peaks, gain, margin_db=-3.0, floor_db=-20.0):
+    """Corte mínimo por bin para que el lazo quede estable, con un margen. gain: [cuadros]."""
+    e = 10 ** (margin_db / 20) / (np.asarray(gain)[:, None] * peaks[None] + 1e-9)
+    return np.clip(e, 10 ** (floor_db / 20), 1).astype(np.float32)
+
+
 def random_eq(rng, n=2048):
     """Respuesta de parlante + micrófono: lomas y pozos al azar, pasa altos y caída arriba."""
     f = np.fft.rfftfreq(n, 1 / SR) + 1.0
@@ -131,6 +144,12 @@ def stft(x):
 
 
 class Net(torch.nn.Module):
+    """Dos partes que se suman: una mira todo el espectro junto y reconoce la voz; la otra es
+    una GRU chica, la misma para todas las bandas, que mira cada banda con sus vecinas. Un tono
+    que acopla se ve igual en cualquier frecuencia, así que lo aprendido en una sirve en todas."""
+
+    SIDE, SUB, POS = 4, 48, 4
+
     def __init__(self, hidden_in=128, hidden=176):
         super().__init__()
         a, b = band_matrices()
@@ -141,6 +160,10 @@ class Net(torch.nn.Module):
         self.g1 = torch.nn.GRU(hidden_in, hidden, batch_first=True)
         self.g2 = torch.nn.GRU(hidden, hidden, batch_first=True)
         self.out = torch.nn.Linear(2 * hidden, nb)
+        self.pos = torch.nn.Parameter(torch.randn(nb, self.POS) * 0.3)
+        self.sub = torch.nn.GRU(2 * self.SIDE + 2 + self.POS, self.SUB, batch_first=True)
+        self.sub_out = torch.nn.Linear(self.SUB, 1)
+        torch.nn.init.zeros_(self.sub_out.weight), torch.nn.init.zeros_(self.sub_out.bias)
 
     def features(self, power):
         return (torch.log10(power @ self.to_band.T + 1e-8) + 3) * 0.5
@@ -148,7 +171,13 @@ class Net(torch.nn.Module):
     def band_gains(self, feat):
         a, _ = self.g1(torch.tanh(self.inp(feat)))
         b, _ = self.g2(a)
-        return torch.sigmoid(self.out(torch.cat([a, b], -1)))
+        base = self.out(torch.cat([a, b], -1))
+        n, t, nb = feat.shape
+        near = torch.nn.functional.pad(feat, (self.SIDE, self.SIDE), mode="replicate")
+        near = near.unfold(2, 2 * self.SIDE + 1, 1)  # [lote, cuadros, bandas, vecinas]
+        x = torch.cat([near, base[..., None] * 0.2, self.pos.expand(n, t, nb, self.POS)], -1)
+        h, _ = self.sub(x.transpose(1, 2).reshape(n * nb, t, -1))
+        return torch.sigmoid(base + self.sub_out(h).reshape(n, nb, t).transpose(1, 2))
 
     def forward(self, power):
         return self.band_gains(self.features(power)) @ self.to_bin.T
@@ -156,12 +185,18 @@ class Net(torch.nn.Module):
     def export(self, path):
         nb, hi = self.inp.in_features, self.inp.out_features
         with open(str(path) + ".tmp", "wb") as f:
-            np.array([0x31464644, nb, hi, self.g1.hidden_size], np.int32).tofile(f)
+            np.array([0x32464644, nb, hi, self.g1.hidden_size], np.int32).tofile(f)
             wr = lambda t: t.detach().cpu().numpy().astype(np.float32).tofile(f)
             wr(self.to_band), wr(self.to_bin)
             for w, b in [(self.inp.weight, self.inp.bias)] + [
                 (getattr(g, f"weight_{s}_l0"), getattr(g, f"bias_{s}_l0"))
                 for g in (self.g1, self.g2) for s in ("ih", "hh")
             ] + [(self.out.weight, self.out.bias)]:
+                wr(w.T.contiguous()), wr(b)
+            np.array([self.SIDE, self.SUB, self.POS], np.int32).tofile(f)
+            wr(self.pos)
+            for w, b in ((self.sub.weight_ih_l0, self.sub.bias_ih_l0),
+                         (self.sub.weight_hh_l0, self.sub.bias_hh_l0),
+                         (self.sub_out.weight, self.sub_out.bias)):
                 wr(w.T.contiguous()), wr(b)
         os.replace(str(path) + ".tmp", path)

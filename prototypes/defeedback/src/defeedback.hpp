@@ -135,12 +135,14 @@ struct Gru {
     a.assign(3 * hh.in, 0.0f);
     c = a;
   }
-  void step(const float* x) {
+  void step(const float* x) { step(x, h.data()); }
+  // Con el estado afuera: una misma GRU para varias bandas.
+  void step(const float* x, float* h) {
     const int n = hh.in;
     std::fill(a.begin(), a.end(), 0.0f);
     std::fill(c.begin(), c.end(), 0.0f);
     ih.add(x, a.data());
-    hh.add(h.data(), c.data());
+    hh.add(h, c.data());
     for (int j = 0; j < n; ++j) {
       const float r = 1.0f / (1.0f + std::exp(-(a[j] + c[j])));
       const float z = 1.0f / (1.0f + std::exp(-(a[n + j] + c[n + j])));
@@ -157,6 +159,11 @@ struct Model {
   std::vector<float> to_bin;   // [bins][bands]: ganancia por bin
   Dense in, out;
   Gru g1, g2;
+  // Parte compartida entre bandas (DFF2): cada banda con sus vecinas.
+  int side = 0, sub = 0, pos_dim = 0;
+  std::vector<float> pos;  // [bandas][pos_dim]
+  Gru gs;
+  Dense sub_out;
 
   bool load(const std::string& path, std::string& error) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
@@ -165,7 +172,7 @@ struct Model {
       return false;
     }
     int32_t hd[4] = {};
-    bool ok = std::fread(hd, 4, 4, f) == 4 && hd[0] == 0x31464644;  // "DFF1"
+    bool ok = std::fread(hd, 4, 4, f) == 4 && (hd[0] == 0x31464644 || hd[0] == 0x32464644);  // "DFF1" o "DFF2"
     bands = hd[1], hidden_in = hd[2], hidden = hd[3];
     ok = ok && bands > 0 && bands <= kBins && hidden_in > 0 && hidden_in <= 4096 && hidden > 0 &&
          hidden <= 4096;
@@ -187,6 +194,19 @@ struct Model {
     dense(g2.ih, hidden, 3 * hidden);
     dense(g2.hh, hidden, 3 * hidden);
     dense(out, 2 * hidden, bands);
+    if (ok && hd[0] == 0x32464644) {
+      int32_t s[3] = {};
+      ok = std::fread(s, 4, 3, f) == 3 && s[0] > 0 && s[0] <= 32 && s[1] > 0 && s[1] <= 1024 && s[2] >= 0 &&
+           s[2] <= 64;
+      if (ok) {
+        side = s[0], sub = s[1], pos_dim = s[2];
+        const int n = 2 * side + 2 + pos_dim;
+        rd(pos, size_t(bands) * pos_dim);
+        dense(gs.ih, n, 3 * sub);
+        dense(gs.hh, sub, 3 * sub);
+        dense(sub_out, sub, 1);
+      }
+    }
     std::fclose(f);
     if (!ok) error = "modelo inválido: " + path;
     return ok;
@@ -198,9 +218,11 @@ class Processor {
   explicit Processor(const Model& m)
       : m_(m), fft_(kFft), hist_(kFft, 0.0f), wa_(kFft), buf_(kFft), old_(kFft), spec_(kBins),
         raw_(kBins), h_(kBins, cpx(1, 0)), hprev_(h_), feat_(m.bands), hid_(m.hidden_in), cat_(2 * m.hidden), band_(m.bands, 1.0f),
-        gain_(kBins, 1.0f), lo_(m.bands), hi_(m.bands), slo_(kBins), shi_(kBins), weight_(kBins) {
+        gain_(kBins, 1.0f), lo_(m.bands), hi_(m.bands), slo_(kBins), shi_(kBins), weight_(kBins),
+        sub_h_(size_t(m.bands) * m.sub, 0.0f), sub_x_(2 * m.side + 2 + m.pos_dim), sub_g_(m.bands, 0.0f) {
     m_.g1.init();
     m_.g2.init();
+    if (m.sub) m_.gs.init();
     make_window(wa_.data());
     auto range = [](const float* row, int n, int& lo, int& hi) {
       lo = n, hi = 0;
@@ -280,6 +302,20 @@ class Processor {
     fft_.forward(buf_.data(), h_.data());
   }
 
+  void per_band() {
+    for (int b = 0; b < m_.bands; ++b) {
+      float* x = sub_x_.data();
+      for (int d = -m_.side; d <= m_.side; ++d) *x++ = feat_[std::clamp(b + d, 0, m_.bands - 1)];
+      *x++ = band_[b] * 0.2f;
+      for (int i = 0; i < m_.pos_dim; ++i) *x++ = m_.pos[size_t(b) * m_.pos_dim + i];
+      float* h = &sub_h_[size_t(b) * m_.sub];
+      m_.gs.step(sub_x_.data(), h);
+      sub_g_[b] = 0;
+      m_.sub_out.add(h, &sub_g_[b]);
+    }
+    for (int b = 0; b < m_.bands; ++b) band_[b] += sub_g_[b];
+  }
+
   void infer() {
     for (int b = 0; b < m_.bands; ++b) {
       const float* row = &m_.to_band[size_t(b) * kBins];
@@ -296,6 +332,7 @@ class Processor {
     std::copy(m_.g2.h.begin(), m_.g2.h.end(), cat_.begin() + m_.hidden);
     std::fill(band_.begin(), band_.end(), 0.0f);
     m_.out.add(cat_.data(), band_.data());
+    if (m_.sub) per_band();
     for (float& v : band_) v = 1.0f / (1.0f + std::exp(-v));
     for (int k = 0; k < kBins; ++k) {
       const float* row = &m_.to_bin[size_t(k) * m_.bands];
@@ -312,6 +349,7 @@ class Processor {
   std::vector<float> feat_, hid_, cat_, band_, gain_;
   std::vector<int> lo_, hi_, slo_, shi_;
   std::vector<float> weight_;
+  std::vector<float> sub_h_, sub_x_, sub_g_;
   uint32_t tick_ = 0;
 };
 

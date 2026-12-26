@@ -55,6 +55,19 @@ def si_sdr(y, s):
     return 10 * np.log10(((a * s) ** 2).sum() / (((y - a * s) ** 2).sum() + 1e-12))
 
 
+def sdr_eq(y, s, taps=512):
+    """Voz contra error, aceptando que la voz salga ecualizada (filtro de hasta 11 ms): una
+    corrección de tono no cuenta como error, un tono que queda sonando sí."""
+    from scipy.linalg import solve_toeplitz
+
+    n = 2 ** int(np.ceil(np.log2(len(s) + taps)))
+    S, Y = np.fft.rfft(s.astype(float), n), np.fft.rfft(y.astype(float), n)
+    ac, xc = np.fft.irfft(np.abs(S) ** 2, n)[:taps], np.fft.irfft(Y * S.conj(), n)[:taps]
+    ac[0] *= 1 + 1e-6
+    t = c.fftconvolve(s, solve_toeplitz(ac, xc))[: len(y)]
+    return 10 * np.log10((t**2).sum() / (((y - t) ** 2).sum() + 1e-12))
+
+
 def howls(out, voice, gain, end):
     """end: muestra en que termina la voz. Acopla si el PA no se calla o se dispara."""
     y = out / gain
@@ -82,7 +95,7 @@ def clean_gain(model, voice, noise, h, end, top):
     for db in range(-12, top + 1):
         g = 10 ** (db / 20)
         _, out = c.closed_loop(model, voice, noise, h, g, limit=50 * g)
-        if not np.isfinite(out).all() or si_sdr(out[:end], voice[:end]) < 10:
+        if not np.isfinite(out).all() or sdr_eq(out[:end], voice[:end]) < 10:
             break
         last = db
     return last

@@ -10,23 +10,34 @@ mixer a propósito: es para decidir de oído si vale la pena integrarlo.
   La red mira las últimas 1024 muestras; el resultado se aplica como un ecualizador de fase
   mínima que cambia cada 128 muestras. Trabaja en bloques de 64 a 48 kHz y no agrega latencia
   a ese bloque (1,3 ms).
-- Una red recurrente chica (dos GRU, unos 390 mil parámetros) da cada 2,7 ms una ganancia por
-  banda, en 94 bandas: de 47 Hz abajo y cada vez más anchas hacia los agudos. Corre en la CPU.
+- Una red recurrente chica (unos 400 mil parámetros) da cada 2,7 ms una ganancia por banda, en
+  94 bandas: de 47 Hz abajo y cada vez más anchas hacia los agudos. Una parte mira todo el
+  espectro y reconoce la voz; otra, compartida entre bandas, busca tonos que insisten. Corre en
+  la CPU.
 - Dos controles, graves y agudos: 0 no hace nada, 1 es lo que estima la red, 2 es más agresivo.
 - `src/sim.cpp`: simula el lazo completo micrófono, proceso, PA, sala y otra vez micrófono.
   Se usa para entrenar y para medir.
 
 ## Resultado (2026-12-25)
 
-32 escenas simuladas, con voces y salas que no se usaron para entrenar (`train/evaluate.py`), medianas:
+32 escenas simuladas, con voces y salas que no se usaron para entrenar (`train/evaluate.py`). El
+procesador lee las dos versiones del modelo.
 
-- Margen antes de que el acople se descontrole: 12 dB más que sin proceso (peor escena: 2 dB).
-- Margen con la voz todavía limpia (10 dB sobre el error): solo 1 dB más. Mientras la voz
-  suena por encima del punto de acople, queda un tono debajo. Es lo que falta resolver.
-- Voz sola, sin acople: pasa casi intacta (error 34 dB por debajo).
+| | Versión 1 | Versión 2 |
+|---|---|---|
+| Red | solo la parte de todo el espectro | más la GRU compartida entre bandas |
+| Margen antes de que el acople se descontrole (mediana / peor) | 12 / 2 dB | 14 / 2 dB |
+| Margen con la voz todavía limpia (mediana) | 1 dB | 0 dB |
+| Nivel de voz perdido sin acople (mediana / peor) | 0 / 1 dB | 0 / 11 dB |
 
-No está probado con un micrófono y un PA reales. Se probó sumar un corte fijo donde el acople
-insiste, con reglas a mano, y ensuciaba la voz: se descartó.
+- La versión 1 deja un tono debajo de la voz por encima del punto de acople.
+- La versión 2 corta mejor los tonos fuertes, pero a veces confunde una nota sostenida con un
+  acople. En conjunto no supera a la 1.
+- Con el corte ideal de cada sala (`ideal_cut`) se podría subir unos 6 dB con la voz limpia,
+  perdiendo unos 2 dB de nivel. La red todavía queda lejos, incluso con los datos de entrenamiento.
+- Se probó un corte fijo donde el acople insiste, con reglas a mano, y ensuciaba la voz.
+
+No está probado con un micrófono y un PA reales.
 
 ## Usarlo
 

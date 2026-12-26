@@ -19,6 +19,7 @@ import torch.multiprocessing as mp
 import common as c
 
 SEC = 4
+P_TONES = 0.5
 
 
 class Corpus:
@@ -49,6 +50,24 @@ def colored_noise(rng, n):
     return (y / y.std() * 0.08).astype(np.float32)
 
 
+def add_tones(rng, mic, voice, cut):
+    """Tonos de acople puestos a mano: nacen, crecen y quedan sonando, de muy abajo a muy por
+    encima de la voz. El lazo simulado da pocos casos fuertes y son los que se escapan."""
+    n, t = len(mic), np.arange(len(mic)) / c.SR
+    level = np.sqrt((voice**2).mean()) + 1e-3
+    for _ in range(rng.integers(1, 4)):
+        f = np.exp(rng.uniform(np.log(120), np.log(12000)))
+        on = rng.uniform(-1.0, SEC * 0.7)
+        top = rng.uniform(-25, 35)
+        db = np.minimum(top, top - 50 + (t - on) * np.exp(rng.uniform(np.log(15), np.log(400))))
+        db += rng.uniform(0, 3) * np.sin(2 * np.pi * rng.uniform(0.2, 4) * t + rng.uniform(0, 6))
+        mic = mic + (level * 1.41 * 10 ** (db / 20) * (db > top - 50) * np.sin(2 * np.pi * f * t + rng.uniform(0, 6)))
+        k, heard = int(round(f / c.SR * c.FFT)), db[c.NET_HOP - 1 :: c.NET_HOP] > -25
+        cut[heard, max(0, k - 1) : k + 2] = np.minimum(cut[heard, max(0, k - 1) : k + 2], 10 ** (-12 / 20))
+    m = max(1.0, np.abs(mic).max() / 3.9)
+    return mic / m, voice / m, cut
+
+
 def make(rng, corpus, model, p_model):
     n = SEC * c.SR
     kinds = {k: w for k, w in (("ar", 0.42), ("vs", 0.40), ("mv", 0.18)) if k in corpus.v}
@@ -71,6 +90,12 @@ def make(rng, corpus, model, p_model):
     bleed = (bleed * level).astype(np.float32)
     h = c.random_room(rng)
     kn = np.sort(rng.integers(0, n, 2))
+    if rng.random() < P_TONES:
+        g = 10 ** (rng.uniform(-30, -4) / 20)
+        mic = voice + bleed + c.fftconvolve(voice * g, h)[:n]
+        cut = c.ideal_cut(c.loop_peaks(h), np.full(n // c.NET_HOP, g))
+        mic, voice, cut = add_tones(rng, mic, voice, cut)
+        return mic.astype(np.float32), voice.astype(np.float32), cut
     mode = rng.random()
     if rng.random() < 0.15:  # casi solo la voz: tiene que pasar intacta
         db = rng.uniform(-40, -15, 2)
@@ -87,7 +112,8 @@ def make(rng, corpus, model, p_model):
     else:  # proceso ideal: el PA emite la voz limpia, con hasta 15 dB de más
         g = gain * 10 ** (rng.uniform(0, 9) / 20)
         mic = voice + bleed + c.fftconvolve(np.tanh(voice * g), h)[:n]
-    return np.clip(mic, -4, 4).astype(np.float32), voice.astype(np.float32)
+    cut = c.ideal_cut(c.loop_peaks(h), gain[c.NET_HOP - 1 :: c.NET_HOP])
+    return np.clip(mic, -4, 4).astype(np.float32), voice.astype(np.float32), cut
 
 
 def worker(seed, d, weights, q, batch, ready):
@@ -101,16 +127,19 @@ def worker(seed, d, weights, q, batch, ready):
                 c.lib().df_free(model)
             model = c.load_model(weights)
         xs = [make(rng, corpus, model, 0.75 if model else 0.0) for _ in range(batch)]
-        z = reduce(net, *(torch.from_numpy(np.stack([x[j] for x in xs])) for j in (0, 1)))
+        z = reduce(net, *(torch.from_numpy(np.stack([x[j] for x in xs])) for j in (0, 1, 2)))
         q.put(z.numpy())
 
 
-def reduce(net, mic, voice):
+def reduce(net, mic, voice, cut):
     """Del audio a lo que usa el error, por banda. Con magnitudes comprimidas (^0,3) el error
     de aplicar una ganancia g es A·q² - 2·B·q + C, con q = g^0,3: A, B y C no dependen de la
-    red, se calculan una sola vez y el entrenamiento queda mucho más rápido."""
+    red, se calculan una sola vez y el entrenamiento queda mucho más rápido.
+
+    cut es el corte ideal de la sala. El objetivo es la voz con ese corte puesto: con la voz
+    sola como objetivo, la red suelta el corte apenas el tono afloja y el acople vuelve."""
     with torch.no_grad():
-        X, S = c.stft(mic), c.stft(voice)
+        X, S = c.stft(mic), c.stft(voice) * cut
         ref = voice.square().mean(1).sqrt().clamp(min=0.01)[:, None, None] * 10
         xm, sm = X.abs(), S.abs()
         xc, sc = (xm / ref + 1e-5) ** 0.3, (sm / ref + 1e-5) ** 0.3
@@ -135,17 +164,18 @@ def loss_fn(net, z):
     extra = torch.where(q * A < B, 0.6, 0.0) * A * (q - B / A).square()
     noise = (Al * g.square() - 2 * Pl * g + Cl).sum((1, 2)).clamp(min=0)
     sdr = torch.log10(noise + 3e-3).mean()  # relación voz / error, en décadas
-    return (mag + extra).mean() + 0.25 * (A * q.square() - 2 * P * q + C).mean() + 0.12 * sdr
+    return (mag + extra).mean() + 0.25 * (A * q.square() - 2 * P * q + C).mean() + 0.2 * sdr
 
 
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("data"), a.add_argument("out")
     a.add_argument("--minutes", type=float, default=60)
-    a.add_argument("--batch", type=int, default=16)
+    a.add_argument("--batch", type=int, default=8)
     a.add_argument("--workers", type=int, default=2)
     a.add_argument("--threads", type=int, default=2)
     a.add_argument("--resume", default="")
+    a.add_argument("--only-sub", action="store_true", help="entrena solo la parte compartida entre bandas")
     a.add_argument("--lr", type=float, default=1.5e-3)
     a = a.parse_args()
     out = Path(a.out)
@@ -154,7 +184,10 @@ def main():
     torch.set_num_threads(a.threads)
     net = c.Net()
     if a.resume:
-        net.load_state_dict(torch.load(a.resume))
+        net.load_state_dict(torch.load(a.resume), strict=False)  # acepta modelos sin la parte por banda
+    if a.only_sub:
+        for k, v in net.named_parameters():
+            v.requires_grad = k.startswith(("sub", "pos"))
     opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=1e-4)
     ctx = mp.get_context("fork")
     q, ready, live = ctx.Queue(6), ctx.Value("i", 0), str(out / "live.bin")
