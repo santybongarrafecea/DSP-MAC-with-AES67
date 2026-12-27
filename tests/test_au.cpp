@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "check.hpp"
+#include "control/tempo_sync.hpp"
 #include "host/au_processor.hpp"
 #include "host/rack.hpp"
 
@@ -35,6 +36,28 @@ int main() {
   }
   std::printf("salida tras 400 ms de continua: %g %g\n", l[47], r[47]);
   CHECK(std::fabs(l[47]) < 0.01f && std::fabs(r[47]) < 0.01f);
+
+  // Tempo general: el delay time del AUDelay de Apple se ofrece y toma el tiempo justo.
+  auto dly = AuProcessor::create("AUDelay", err);
+  CHECK(dly && dly->prepare(48000.0, 48, 2, err));
+  if (dly) {
+    using namespace dspaes::control;
+    dly->set_tempo(100);
+    bool found = false;
+    for (const auto& p : dly->params()) {
+      const auto k = time_kind(*dly, p);
+      std::printf("  \"%s\" %g..%g %s, texto \"%s\", tipo %d\n", p.name.c_str(), p.min, p.max, p.unit.c_str(),
+                  dly->param_text(p.id, p.def).c_str(), int(k));
+      if (k != TimeKind::Delay) continue;
+      found = true;
+      const auto m = match_time(*dly, p, 450);
+      CHECK(m && m->factor == 1);
+      if (m) CHECK(dly->set_param(p.id, m->value));
+      const auto ms = value_ms(*dly, p, dly->get_param(p.id));
+      CHECK(ms && std::fabs(*ms - 450) < 2);
+    }
+    CHECK(found);
+  }
 
   // El mismo plugin desde un archivo de rack, con un parámetro por nombre.
   std::vector<StripSpec> specs;

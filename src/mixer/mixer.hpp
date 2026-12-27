@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -35,6 +36,7 @@ struct SlotInfo {
   std::string name;   // para mostrar
   bool bypass = false;
   uint32_t latency = 0;  // muestras
+  std::map<uint32_t, std::string> taps;  // parámetros vinculados al tempo: id -> figura ("1/8")
 };
 
 struct StripInfo {
@@ -104,6 +106,11 @@ class Mixer {
   bool params(int strip, int slot, std::vector<host::ParamInfo>& out, std::vector<float>& values,
               std::string& error) const;
   bool set_param(int strip, int slot, uint32_t id, float value, std::string& error);
+  // Vínculo de un parámetro con el tempo general; división vacía = sin vincular. Acá solo se
+  // guarda (viaja con el plugin al moverlo): el valor lo calcula control/tempo_sync.
+  bool set_tap(int strip, int slot, uint32_t id, const std::string& division, std::string& error);
+  // Tempo que ven los plugins sincronizados con el host.
+  void set_tempo(double bpm);
   std::string param_text(int strip, int slot, uint32_t id, float value) const;
 
   std::vector<StripInfo> info() const;
@@ -124,6 +131,7 @@ class Mixer {
     int mode = 1;  // 1 mono, 2 estéreo, 3 convierte mono a estéreo (versión Mono/Stereo si hay)
     std::shared_ptr<host::Processor> proc;
     std::shared_ptr<host::DelayProcessor> byp;  // mantiene la latencia en bypass
+    std::map<uint32_t, std::string> taps;       // ver set_tap
   };
   struct StripModel {
     std::string name;
@@ -183,6 +191,7 @@ class Mixer {
   std::unique_ptr<StripCtl[]> ctl_;
   std::vector<CatalogEntry> catalog_;
   ProcessorFactory factory_;
+  double tempo_ = 120;
 
   std::atomic<Graph*> graph_{nullptr};
   std::atomic<uint64_t> engine_ns_{0}, overruns_{0};
