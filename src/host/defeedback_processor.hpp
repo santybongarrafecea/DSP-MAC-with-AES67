@@ -1,5 +1,5 @@
 // De-feedback propio: la red de src/dsp/defeedback.hpp como procesador del mixer. No tiene
-// parámetros: se activa o se desactiva con el botón del final de la cadena.
+// parámetros: se activa o se desactiva con el botón del principio de la cadena.
 //
 // El modelo entrenado no está en el repositorio (los datos son de uso no comercial): se lee de un
 // archivo al insertar el procesador.

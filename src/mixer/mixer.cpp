@@ -101,7 +101,8 @@ uint32_t Mixer::strip_latency(const StripModel& s) const {
 
 namespace {
 // Canales con los que trabaja un slot cuando el canal es estéreo desde `from`.
-int slot_channels(int from, int slot) { return from >= 0 && slot != kPitchSlot && slot >= from ? 2 : 1; }
+// (los de de-feedback y afinación van antes que los slots comunes: siempre en mono)
+int slot_channels(int from, int slot) { return from >= 0 && slot < kSlots && slot >= from ? 2 : 1; }
 int slot_mode(int from, int slot) { return from >= 0 && slot == from ? 3 : slot_channels(from, slot); }
 
 // Plugin que no acepta trabajar en mono (por ejemplo ValhallaVintageVerb, solo estéreo) en un
@@ -643,8 +644,9 @@ void Mixer::process(const float* const* in, int in_channels, float* const* out, 
     float* io[2] = {buf, buf_r};
     const bool strip_byp = c.bypass.load(std::memory_order_relaxed);
     for (int k = 0; k < kAllSlots; ++k) {
-      // Primero la afinación, después los slots 1..8 y al final el de-feedback.
-      const int j = k == 0 ? kPitchSlot : k <= kSlots ? k - 1 : kFeedbackSlot;
+      // Primero el de-feedback, que necesita el micrófono sin procesar; después la afinación y
+      // los slots 1..8.
+      const int j = k == 0 ? kFeedbackSlot : k == 1 ? kPitchSlot : k - 2;
       if (j == sf) std::copy(buf, buf + frames, buf_r);
       auto& sl = gs.slots[size_t(j)];
       if (!sl.proc) continue;
