@@ -120,7 +120,7 @@ def make_voice(rng, corpus):
     return voice
 
 
-def make(rng, corpus, model, p_model):
+def make(rng, corpus, model, p_model, top=15.0):
     """Segunda etapa: el lazo de acople, con el proceso adentro."""
     n = SEC * c.SR
     voice = make_voice(rng, corpus)
@@ -144,7 +144,7 @@ def make(rng, corpus, model, p_model):
         db = rng.uniform(-40, -15, 2)
         bleed *= 0.03
     elif mode < p_model:  # con el modelo adentro
-        db = rng.uniform(-6, 15, 2)
+        db = rng.uniform(-6, top, 2)
     else:
         db = rng.uniform(-14, 6, 2)
     gain = 10 ** (np.interp(np.arange(n), kn, db) / 20)
@@ -159,7 +159,7 @@ def make(rng, corpus, model, p_model):
     return np.clip(mic, -4, 4).astype(np.float32), voice.astype(np.float32), cut
 
 
-def worker(seed, d, weights, q, batch, ready, isolate):
+def worker(seed, d, weights, q, batch, ready, isolate, top):
     torch.set_num_threads(1)
     rng, corpus = np.random.default_rng(seed), Corpus(Path(d), "train")
     model, stamp, net = None, 0, c.Net()
@@ -170,7 +170,7 @@ def worker(seed, d, weights, q, batch, ready, isolate):
                 c.lib().df_free(model)
             model = c.load_model(weights)
         p = isolate.value  # parte de ejemplos sin lazo
-        xs = [make_isolate(rng, corpus) if rng.random() < p else make(rng, corpus, model, 0.75 if model else 0.0)
+        xs = [make_isolate(rng, corpus) if rng.random() < p else make(rng, corpus, model, 0.75 if model else 0.0, top)
               for _ in range(batch)]
         z = reduce(net, *(torch.from_numpy(np.stack([x[j] for x in xs])) for j in (0, 1, 2)))
         q.put(z.numpy())
@@ -234,6 +234,8 @@ def main():
     a.add_argument("--hidden", type=int, default=176)
     a.add_argument("--side", type=int, default=4)
     a.add_argument("--sub", type=int, default=48)
+    a.add_argument("--keep", type=float, default=0.4, help="parte de ejemplos sin lazo en la etapa del acople")
+    a.add_argument("--top", type=float, default=15.0, help="volumen máximo del lazo simulado, en dB sobre el acople")
     a.add_argument("--resume", default="", help="empezar desde los pesos de otro entrenamiento")
     a.add_argument("--lr", type=float, default=1.5e-3)
     a = a.parse_args()
@@ -264,9 +266,9 @@ def main():
     if a.resume or step:
         with_ema(lambda: net.export(live))
         ready.value = max(1, step)
-    isolate = ctx.Value("d", 1.0 if spent / a.minutes < a.isolate else 0.4)
+    isolate = ctx.Value("d", 1.0 if spent / a.minutes < a.isolate else a.keep)
     seed = int.from_bytes(os.urandom(4), "little")
-    ps = [ctx.Process(target=worker, args=(seed + i, a.data, live, q, 8, ready, isolate), daemon=True)
+    ps = [ctx.Process(target=worker, args=(seed + i, a.data, live, q, 8, ready, isolate, a.top), daemon=True)
           for i in range(a.workers)]
     [p.start() for p in ps]
     t0, avg, wait, snap = time.time() - spent * 60, None, 0.0, int(spent // 60)
@@ -277,7 +279,7 @@ def main():
         if frac >= 1:
             break
         if isolate.value == 1.0 and frac >= a.isolate:
-            isolate.value = 0.4  # sigue viendo ejemplos sin lazo, para no olvidarse de la voz
+            isolate.value = a.keep  # sigue viendo ejemplos sin lazo, para no olvidarse de la voz
             print("empieza la etapa con el lazo de acople", flush=True)
         for g in opt.param_groups:
             g["lr"] = float(a.lr * min(1, (step + 1) / 300) * (0.5 * (1 + np.cos(np.pi * frac)) * 0.97 + 0.03))
