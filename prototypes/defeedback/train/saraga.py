@@ -5,6 +5,7 @@
 Conciertos reales, con la voz tomada de la consola. Licencia CC BY-NC-SA 4.0: uso no comercial.
 https://zenodo.org/records/4301737
 """
+import http.client
 import io
 import sys
 import time
@@ -50,7 +51,7 @@ class Remote(io.RawIOBase):
                 with self.get(self.pos, end - 1) as r:
                     d = r.read()
                 break
-            except OSError:
+            except (OSError, http.client.HTTPException):  # Zenodo a veces corta a mitad de lectura
                 if k == 7:
                     raise
                 time.sleep(5 * (k + 1))
