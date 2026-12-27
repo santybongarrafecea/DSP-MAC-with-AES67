@@ -230,7 +230,7 @@ def main():
           for i in range(a.workers)]
     [p.start() for p in ps]
     t0, avg, wait, snap = time.time() - spent * 60, None, 0.0, int(spent // 60)
-    pool, made, rng = deque(maxlen=max(480, 30 * a.batch)), 0, np.random.default_rng(seed)
+    pool, made, rng = deque(maxlen=800), 0, np.random.default_rng(seed)
     while True:
         spent = (time.time() - t0) / 60
         frac = spent / a.minutes
