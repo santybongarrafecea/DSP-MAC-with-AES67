@@ -245,6 +245,20 @@ escala ("Scale") y el valor cuyo texto coincide ("C#", "Db", "Minor"...). Abajo 
 cuáles funcionó. La tonalidad se guarda en las escenas (cada canción puede tener la suya) y un
 afinador nuevo la toma al cargarse. En modo demo hay un "Demo Tune" para probarlo.
 
+## De-feedback
+
+Al final de la cadena de cada canal, después de los 8 slots, el botón **DE-FEEDBACK** activa y
+desactiva el supresor de acople. No tiene parámetros. La primera vez carga el propio, una red
+neuronal que aísla la voz; con la flecha se elige otro plugin para ese lugar o se quita.
+
+- Desactivado sigue corriendo, para que al activarlo actúe enseguida y sin clicks: usa DSP y suma
+  latencia hasta que se quita con la flecha. En los canales donde nunca se tocó no gasta nada.
+- Latencia del propio: 64 muestras (1,3 ms) con buffers de placa múltiplos de 64; 112 (2,3 ms)
+  con AES67. Solo funciona a 48 kHz.
+- El modelo entrenado no está en el repositorio, por la licencia de los datos. Se busca en
+  `~/Library/Application Support/DSP AES67/defeedback.bin`, o donde diga `--defeedback-model`.
+- Se midió solo en simulación: probarlo con el PA bajo y un limitador puesto.
+
 ## Panel propio y parámetros por pasos
 
 - Los parámetros discretos (selectores, on/off, perillas con posiciones fijas) se muestran como

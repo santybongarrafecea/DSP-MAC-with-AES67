@@ -8,6 +8,8 @@
 //   slot.move     {strip, from, to}
 //   slot.bypass   {strip, slot, value}
 //   tune.bypass   {value}     bypass solo de los plugins de afinación (slot 8) de todos los canales
+//                 El slot 9 (feedback_slot en el estado) es el de de-feedback, al final de la cadena:
+//                 se inserta feedback_default u otro plugin y se activa o desactiva con slot.bypass
 //   slot.params   {strip, slot}               -> {"type":"params", ...}
 //   slot.param    {strip, slot, id, value}
 //   catalog                                    -> {"type":"catalog", plugins:[...]}

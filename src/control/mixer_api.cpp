@@ -98,6 +98,8 @@ std::string MixerApi::state_message() const {
   j["outputs"] = outputs;
   j["slots"] = mixer::kSlots;
   j["pitch_slot"] = mixer::kPitchSlot;
+  j["feedback_slot"] = mixer::kFeedbackSlot;
+  j["feedback_default"] = mixer::kDeFeedbackId;
   j["show"] = show_name_;
   j["show_dirty"] = show_dirty_;
   {
@@ -185,6 +187,7 @@ std::string MixerApi::catalog_message() const {
     o["maker"] = e.maker;
     o["format"] = e.format;
     o["pitch"] = mixer::is_pitch_plugin(e);
+    o["feedback"] = mixer::is_feedback_plugin(e);
     if (e.hidden) o["hidden"] = true;
     const Json& l = lp.get(e.id);
     if (l.has("samples")) o["latency"] = l.get("samples");
@@ -318,7 +321,7 @@ bool MixerApi::apply_strip(int s, const Json& o, const mixer::StripInfo& cur, st
   if (o.has("group") && !mixer_.set_group(s, o.get("group").as_int(0), e)) note(e);
   const auto& slots = o.get("slots");
   for (int j = 0; j < mixer::kAllSlots; ++j) {
-    if (size_t(j) >= slots.size()) break;  // archivos viejos sin el slot de afinación
+    if (size_t(j) >= slots.size()) break;  // archivos viejos sin los slots de afinación o de-feedback
     if (!apply_slot(s, j, slots[size_t(j)], cur.slots[size_t(j)], e)) note(e);
   }
   error = first_error;

@@ -37,6 +37,7 @@
 #include "engine/midi_input.hpp"
 #include "host/editor.hpp"
 #include "host/plugin_scanner.hpp"
+#include "host/defeedback_processor.hpp"
 #include "mixer/mixer.hpp"
 #include "net/local_clock.hpp"
 
@@ -62,6 +63,7 @@ void usage() {
                "  MIDI:               [--midi <nombre>|*]\n"
                "  general:            [--http-port 8080] [--http-bind 0.0.0.0] [--state mixer.json]\n"
                "                      [--shows-dir carpeta]  (archivos .dspshow; por defecto en la carpeta de soporte)\n"
+               "                      [--defeedback-model archivo]  (por defecto defeedback.bin en la carpeta de soporte)\n"
                "                      [--duration <s>] [--demo] [--demo-plugins] [--no-gui]\n"
                "                      [--vst3-path <carpeta>]... [--no-plugin-scan] [--rescan-plugins]\n"
                "                      [--scan-timeout 20] [--plugin-cache <archivo>]\n"
@@ -150,6 +152,7 @@ int run_app(Edition edition, int argc, char** argv) {
   std::vector<std::string> rx_sdp_files;
   std::string state_file = edition == Edition::Cli ? "" : default_state_path();
   std::string shows_dir = support_dir() + "/shows";
+  std::string defeedback_model = support_dir() + "/defeedback.bin";
   std::string http_bind = "0.0.0.0";
   bool demo_plugins = false, plugin_scan = true, rescan = false, gui = true, iface_flag = false;
   double scan_timeout = 20;
@@ -182,6 +185,7 @@ int run_app(Edition edition, int argc, char** argv) {
     else if (a == "--http-bind") http_bind = val();
     else if (a == "--state") state_file = val();
     else if (a == "--shows-dir") shows_dir = val();
+    else if (a == "--defeedback-model") defeedback_model = val();
     else if (a == "--demo") conf.audio = "demo";
     else if (a == "--demo-plugins") demo_plugins = true;
     else if (a == "--vst3-path") vst3_paths.push_back(val());
@@ -333,6 +337,7 @@ int run_app(Edition edition, int argc, char** argv) {
     }
   }
   const int inputs = int(input_labels.size());
+  host::configure_defeedback({defeedback_model, mode == "coreaudio" ? uint32_t(conf.buffer) : 48u});
   mixer::Mixer mix(strips, inputs, rate, mix_block);
   std::vector<mixer::CatalogEntry> catalog;
   std::vector<std::pair<std::string, std::string>> failed_plugins;

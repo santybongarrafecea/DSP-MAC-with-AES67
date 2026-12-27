@@ -52,6 +52,7 @@ Mixer::Mixer(int strips, int inputs, double sample_rate, uint32_t max_frames)
       factory_(default_factory),
       scratch_(size_t(strips) * 2, std::vector<float>(max_frames, 0.0f)),
       last_meter_(std::chrono::steady_clock::now()) {
+  for (auto& d : dry_) d.assign(max_frames, 0.0f);
   for (int s = 0; s < strips; ++s) {
     model_[size_t(s)].name = "Canal " + std::to_string(s + 1);
     ctl_[size_t(s)].input = s < inputs ? s : -1;
@@ -273,6 +274,10 @@ bool Mixer::move(int strip, int from, int to, std::string& error) {
   if (from == to) return true;
   if ((from == kPitchSlot) != (to == kPitchSlot)) {
     error = "el slot de pitch no se puede intercambiar con los demás";
+    return false;
+  }
+  if ((from == kFeedbackSlot) != (to == kFeedbackSlot)) {
+    error = "el slot de de-feedback no se puede intercambiar con los demás";
     return false;
   }
   int sf = -1;
@@ -576,6 +581,30 @@ Meters Mixer::read_meters() {
   return m;
 }
 
+void Mixer::process_feedback(StripCtl& c, Graph::Slot& sl, bool on, float* const* io, int channels,
+                             uint32_t frames) {
+  float* dry[2] = {dry_[0].data(), dry_[1].data()};
+  for (int k = 0; k < channels; ++k) std::copy(io[k], io[k] + frames, dry[k]);
+  if (sl.byp) sl.byp->process(dry, channels, frames);  // misma latencia que el plugin
+  const auto t0 = std::chrono::steady_clock::now();
+  sl.proc->process(io, channels, frames);
+  const auto t1 = std::chrono::steady_clock::now();
+  c.slots[size_t(kFeedbackSlot)].ns.fetch_add(
+      uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()), std::memory_order_relaxed);
+  if (c.fb_proc != sl.proc.get()) {
+    c.fb_proc = sl.proc.get();
+    c.fb_mix = 0.0f;
+  }
+  const float target = on ? 1.0f : 0.0f;
+  const float step = 1.0f / (0.010f * float(rate_));  // 10 ms
+  float mix = c.fb_mix;
+  for (uint32_t i = 0; i < frames; ++i) {
+    mix = mix < target ? std::min(target, mix + step) : std::max(target, mix - step);
+    for (int k = 0; k < channels; ++k) io[k][i] = mix * io[k][i] + (1.0f - mix) * dry[k][i];
+  }
+  c.fb_mix = mix;
+}
+
 void Mixer::process(const float* const* in, int in_channels, float* const* out, int out_channels,
                     uint32_t frames) {
   const auto t_start = std::chrono::steady_clock::now();
@@ -614,14 +643,20 @@ void Mixer::process(const float* const* in, int in_channels, float* const* out, 
     float* io[2] = {buf, buf_r};
     const bool strip_byp = c.bypass.load(std::memory_order_relaxed);
     for (int k = 0; k < kAllSlots; ++k) {
-      const int j = k == 0 ? kPitchSlot : k - 1;  // primero la afinación, después los slots 1..8
+      // Primero la afinación, después los slots 1..8 y al final el de-feedback.
+      const int j = k == 0 ? kPitchSlot : k <= kSlots ? k - 1 : kFeedbackSlot;
       if (j == sf) std::copy(buf, buf + frames, buf_r);
       auto& sl = gs.slots[size_t(j)];
       if (!sl.proc) continue;
       // (justo después de mover un plugin entre la parte mono y la estéreo, hasta que se
       // recarga, trabaja con los canales con los que fue preparado)
       const int sch = std::min(slot_channels(sf, j), sl.ch);
-      if (strip_byp || c.slots[size_t(j)].bypass.load(std::memory_order_relaxed)) {
+      const bool off = strip_byp || c.slots[size_t(j)].bypass.load(std::memory_order_relaxed);
+      if (j == kFeedbackSlot) {
+        process_feedback(c, sl, !off, io, sch, frames);
+        continue;
+      }
+      if (off) {
         if (sl.byp) sl.byp->process(io, sch, frames);
         continue;
       }

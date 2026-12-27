@@ -1,0 +1,182 @@
+// De-feedback propio y su slot al final de la cadena: latencia exacta con cualquier tamaño de
+// bloque, paso sin clicks entre activo e inactivo, errores claros y protocolo.
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include "check.hpp"
+#include "control/mixer_api.hpp"
+#include "host/defeedback_processor.hpp"
+#include "mixer/mixer.hpp"
+
+using namespace dspaes;
+
+namespace {
+constexpr int kBins = 513;
+constexpr const char* kModel = "test_defeedback.bin";
+
+// Modelo mínimo (DFF3, una banda) que da siempre la misma ganancia: sigmoide(bias).
+void write_model(float bias) {
+  std::FILE* f = std::fopen(kModel, "wb");
+  const int32_t hd[4] = {0x33464644, 1, 1, 1};
+  std::fwrite(hd, 4, 4, f);
+  auto put = [&](size_t n, float v) {
+    for (size_t i = 0; i < n; ++i) std::fwrite(&v, 4, 1, f);
+  };
+  put(kBins, 1.0f / kBins);  // to_band
+  put(kBins, 1.0f);          // to_bin
+  put(1 + 1, 0);             // in
+  for (int g = 0; g < 2; ++g) put(3 + 3 + 3 + 3, 0);  // GRU 1 y 2
+  put(2, 0);                 // out: pesos
+  put(1, bias);              // out: bias
+  const int32_t s[3] = {1, 1, 0};
+  std::fwrite(s, 4, 3, f);
+  put(4 * 3 + 3 + 3 + 3, 0);  // GRU compartida (4 entradas)
+  put(2, 0);                  // sub_out
+  std::fclose(f);
+}
+
+float signal(int i) { return 0.3f * std::sin(0.031f * float(i)) + 0.2f * std::sin(0.27f * float(i)); }
+
+// Pasa 9600 muestras por el procesador en los bloques dados y mide el error contra la entrada
+// demorada lo que declara.
+float delayed_error(uint32_t announced, const std::vector<uint32_t>& blocks, uint32_t* latency) {
+  host::configure_defeedback({kModel, announced});
+  std::string err;
+  auto p = host::create_defeedback(err);
+  if (!p || !p->prepare(48000, 256, 1, err)) return 1e9f;
+  *latency = p->latency_samples();
+  float worst = 0;
+  std::vector<float> buf;
+  int pos = 0;
+  for (size_t b = 0; pos < 9600; ++b) {
+    const uint32_t n = blocks[b % blocks.size()];
+    buf.resize(n);
+    for (uint32_t i = 0; i < n; ++i) buf[i] = signal(pos + int(i));
+    float* io[1] = {buf.data()};
+    p->process(io, 1, n);
+    for (uint32_t i = 0; i < n; ++i) {
+      const int t = pos + int(i);
+      if (t > 2048) worst = std::max(worst, std::fabs(buf[i] - signal(t - int(*latency))));
+    }
+    pos += int(n);
+  }
+  return worst;
+}
+
+void test_processor() {
+  std::string err;
+  host::configure_defeedback({"no-existe.bin", 64});
+  CHECK(!host::create_defeedback(err) && err.find("no-existe.bin") != std::string::npos);
+
+  write_model(30.0f);  // ganancia 1: sale lo mismo que entra, demorado
+  uint32_t lat = 0;
+  CHECK(delayed_error(64, {64}, &lat) < 1e-3f && lat == 64);
+  CHECK(delayed_error(128, {128}, &lat) < 1e-3f && lat == 64);
+  CHECK(delayed_error(48, {48}, &lat) < 1e-3f && lat == 112);
+  CHECK(delayed_error(32, {32}, &lat) < 1e-3f && lat == 96);
+  CHECK(delayed_error(0, {48, 7, 256, 64, 1}, &lat) < 1e-3f && lat == 128);
+
+  auto p = host::create_defeedback(err);
+  CHECK(p && p->params().empty());
+  CHECK(p && !p->prepare(44100, 64, 1, err) && err.find("48 kHz") != std::string::npos);
+
+  // Un NaN de otro plugin no queda dando vueltas en la red.
+  host::configure_defeedback({kModel, 64});
+  p = host::create_defeedback(err);
+  CHECK(p && p->prepare(48000, 64, 1, err));
+  float buf[64];
+  float* io[1] = {buf};
+  for (int b = 0; b < 40; ++b) {
+    for (float& v : buf) v = b == 3 ? std::numeric_limits<float>::quiet_NaN() : 0.1f;
+    p->process(io, 1, 64);
+  }
+  CHECK(std::fabs(buf[63] - 0.1f) < 1e-3f);
+}
+
+// Un tono por el canal 1 en bloques de 48; devuelve el nivel del final y el mayor salto.
+struct Run {
+  float peak = 0, jump = 0;
+};
+Run run(mixer::Mixer& m, int blocks, int& pos, float& last) {
+  Run r;
+  std::vector<float> in(48), out(48), out2(48);
+  for (int b = 0; b < blocks; ++b) {
+    for (auto& v : in) v = 0.5f * std::sin(2.0f * 3.14159265f * 200.0f * float(pos++) / 48000.0f);
+    const float* ip[1] = {in.data()};
+    float* op[2] = {out.data(), out2.data()};
+    m.process(ip, 1, op, 2, 48);
+    for (float v : out) {
+      r.jump = std::max(r.jump, std::fabs(v - last));
+      last = v;
+      if (b >= blocks - 10) r.peak = std::max(r.peak, std::fabs(v));
+    }
+  }
+  return r;
+}
+
+void test_slot() {
+  write_model(-30.0f);  // ganancia 0: activo se nota porque calla todo
+  host::configure_defeedback({kModel, 48});
+  mixer::Mixer m(2, 1, 48000, 64);
+  m.set_catalog(mixer::builtin_catalog());
+  control::MixerApi api(m);
+  bool changed = false;
+  int pos = 0;
+  float last = 0;
+  const int fb = mixer::kFeedbackSlot;
+  CHECK(std::fabs(run(m, 50, pos, last).peak - 0.5f) < 0.01f);
+
+  CHECK(api.handle(R"({"cmd":"slot.insert","strip":0,"slot":9,"plugin":"builtin:defeedback"})", changed).empty());
+  CHECK(m.info()[0].slots[size_t(fb)].used && !m.info()[0].slots[size_t(fb)].bypass);
+  CHECK(m.info()[0].latency == 112);
+  CHECK(run(m, 60, pos, last).peak < 1e-3f);
+
+  // Desactivar y activar: vuelve la señal, sin saltos y sin cambiar la latencia.
+  const float smooth = 0.5f * 2.0f * 3.14159265f * 200.0f / 48000.0f + 0.5f / 480.0f + 1e-3f;
+  CHECK(api.handle(R"({"cmd":"slot.bypass","strip":0,"slot":9,"value":true})", changed).empty());
+  Run r = run(m, 60, pos, last);
+  CHECK(std::fabs(r.peak - 0.5f) < 0.01f && r.jump < smooth);
+  CHECK(m.info()[0].latency == 112);
+  CHECK(api.handle(R"({"cmd":"slot.bypass","strip":0,"slot":9,"value":false})", changed).empty());
+  r = run(m, 60, pos, last);
+  CHECK(r.peak < 1e-3f && r.jump < smooth);
+
+  // El BYPASS del canal también lo saca.
+  CHECK(api.handle(R"({"cmd":"strip.set","strip":0,"bypass":true})", changed).empty());
+  CHECK(std::fabs(run(m, 60, pos, last).peak - 0.5f) < 0.01f);
+  CHECK(api.handle(R"({"cmd":"strip.set","strip":0,"bypass":false})", changed).empty());
+
+  // En estéreo se recarga con dos canales.
+  CHECK(api.handle(R"({"cmd":"strip.set","strip":0,"stereo":true})", changed).empty());
+  CHECK(run(m, 60, pos, last).peak < 1e-3f);
+
+  // Se guarda y se recupera, y no se mezcla con los slots comunes.
+  const auto snap = api.snapshot();
+  std::string err;
+  CHECK(!m.move(0, fb, 0, err));
+  CHECK(m.remove(0, fb, err) && m.info()[0].latency == 0);
+  CHECK(api.apply(snap, err) && m.info()[0].slots[size_t(fb)].id == mixer::kDeFeedbackId);
+
+  // Otro plugin en el mismo lugar.
+  CHECK(m.insert(0, fb, "builtin:gain", err));
+  CHECK(std::fabs(run(m, 60, pos, last).peak - 0.5f) < 0.01f);
+
+  host::configure_defeedback({"no-existe.bin", 48});
+  CHECK(api.handle(R"({"cmd":"slot.insert","strip":1,"slot":9,"plugin":"builtin:defeedback"})", changed)
+            .find("no-existe.bin") != std::string::npos);
+  CHECK(!m.info()[1].slots[size_t(fb)].used);
+}
+}  // namespace
+
+int main() {
+  test_processor();
+  test_slot();
+  std::remove(kModel);
+  CHECK(mixer::is_feedback_plugin({"au:Waves: X-FDBK", "X-FDBK", "Waves", {}, "AU"}));
+  CHECK(!mixer::is_feedback_plugin({"au:Waves: CLA-76", "CLA-76", "Waves", {}, "AU"}));
+  TEST_MAIN_END();
+}
