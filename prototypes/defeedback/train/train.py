@@ -27,7 +27,7 @@ class Corpus:
     def __init__(self, d, split):
         self.vary = split == "train"
         self.v = {k: (np.load(d / f"{split}_{k}.npy", mmap_mode="r"), np.load(d / f"{split}_{k}_idx.npy"))
-                  for k in ("ar", "vs", "mv", "bleed") if (d / f"{split}_{k}.npy").exists()}
+                  for k in ("ar", "vs", "mv", "bleed", "stage") if (d / f"{split}_{k}.npy").exists()}
 
     def cut(self, rng, kind, n):
         x, idx = self.v[kind]
@@ -87,6 +87,7 @@ def make_isolate(rng, corpus):
         if rng.random() < 0.5:  # la banda también llega rebotada
             b = c.fftconvolve(b, room_unit(rng))[:n]
         other = other + b
+    other = add_stage(rng, corpus, other, -28, 0)
     if rng.random() < 0.3:  # otra persona, lejos: solo llega con sala
         far = smooth_eq(rng, corpus.cut(rng, rng.choice(["ar", "vs"]), n))
         other = other + c.fftconvolve(far, room_unit(rng))[:n] * 10 ** (rng.uniform(-30, -8) / 20)
@@ -97,6 +98,13 @@ def make_isolate(rng, corpus):
     mic, voice = (voice + other) * level, voice * level
     m = max(1.0, np.abs(mic).max() / 3.9)
     return (mic / m).astype(np.float32), (voice / m).astype(np.float32), np.ones((n // c.NET_HOP, c.BINS), np.float32)
+
+
+def add_stage(rng, corpus, other, lo, hi):
+    """Lo que de verdad se cuela en un micrófono de voz en un show, si está en los datos (live.py)."""
+    if "stage" in corpus.v and rng.random() < 0.35:
+        return other + smooth_eq(rng, corpus.cut(rng, "stage", len(other))) * 10 ** (rng.uniform(lo, hi) / 20)
+    return other
 
 
 def room_unit(rng):
@@ -130,6 +138,7 @@ def make(rng, corpus, model, p_model, top=15.0):
     if "bleed" in corpus.v and rng.random() < 0.65:
         b = smooth_eq(rng, corpus.cut(rng, "bleed", n))
         bleed = bleed + b * 10 ** (rng.uniform(-32, -4) / 20)
+    bleed = add_stage(rng, corpus, bleed, -32, -6)
     bleed = (bleed * level).astype(np.float32)
     h = c.random_room(rng)
     kn = np.sort(rng.integers(0, n, 2))

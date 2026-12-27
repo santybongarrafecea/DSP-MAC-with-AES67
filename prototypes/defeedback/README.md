@@ -62,6 +62,8 @@ comercial, así que un modelo entrenado con esto queda para uso personal.
 pip install torch numpy scipy soundfile pyroomacoustics
 export DF_LIB=build/libsim.so   # .dylib en macOS
 python3 train/prepare.py zips datos
+python3 train/saraga.py vivo                       # opcional: voces de shows en vivo
+python3 train/live.py vivo datos modelo-previo.bin  # opcional: lo que se cuela en esos micrófonos
 python3 train/train.py datos corrida --minutes 60
 python3 train/evaluate.py datos corrida/model.bin
 python3 train/compare.py datos corrida/model.bin   # más rápido
