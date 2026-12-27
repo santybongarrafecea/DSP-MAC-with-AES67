@@ -17,12 +17,16 @@ constexpr uint32_t kHop = uint32_t(defeedback::kHop);
 std::mutex g_mutex;
 DeFeedbackConfig g_config;
 
-// NaN o infinito de un plugin anterior quedaría para siempre en la memoria de la red. Se mira el
-// exponente a mano porque este archivo se compila con -ffast-math, que anula std::isfinite.
-float finite_or_zero(float x) {
-  uint32_t b;
-  std::memcpy(&b, &x, sizeof b);
-  return (b & 0x7f800000u) == 0x7f800000u ? 0.0f : x;
+// Copia reemplazando NaN e infinitos por cero: uno que venga de un plugin anterior quedaría para
+// siempre en la memoria de la red. Trabaja con los bits como enteros porque este archivo se compila
+// con -ffast-math: ahí el compilador supone que ningún float es NaN y borra el control.
+void copy_finite(const float* from, float* to, uint32_t n) {
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t b;
+    std::memcpy(&b, from + i, sizeof b);
+    if ((b & 0x7f800000u) == 0x7f800000u) b = 0;
+    std::memcpy(to + i, &b, sizeof b);
+  }
 }
 
 class DeFeedbackProcessor : public Processor {
@@ -69,7 +73,7 @@ class DeFeedbackProcessor : public Processor {
   static void run(Channel& ch, float* io, uint32_t frames) {
     for (uint32_t pos = 0; pos < frames;) {
       const uint32_t n = std::min(frames - pos, kHop - ch.filled);
-      for (uint32_t i = 0; i < n; ++i) ch.in[ch.filled + i] = finite_or_zero(io[pos + i]);
+      copy_finite(io + pos, ch.in + ch.filled, n);
       ch.filled += n;
       pos += n;
       if (ch.filled < kHop) break;
