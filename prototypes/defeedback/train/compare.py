@@ -33,7 +33,13 @@ def scene(args):
         g = 10 ** (db / 20)
         _, out = c.closed_loop(model, voice, noise, h, g, limit=50)
         r += [sdr_eq(out / g, voice), dbr(rms(out / g), rms(voice))]
-    return kind, r
+    # Aislar la voz, sin acople: banda 8 dB más baja y al mismo nivel. Entrada y salida.
+    iso, band = [], corpus.cut(rng, "bleed", n)
+    band = band / (rms(band) + 1e-9) * rms(voice)
+    for db in (-8, 0):
+        mix = voice + band * 10 ** (db / 20)
+        iso += [sdr_eq(mix, voice), sdr_eq(c.process(model, mix) if model else mix, voice)]
+    return kind, r, iso
 
 
 if __name__ == "__main__":
@@ -42,6 +48,10 @@ if __name__ == "__main__":
         rs = p.map(scene, [(sys.argv[1], sys.argv[2], i) for i in range(n)], chunksize=1)
     print("voz | sola " + " ".join(f"{g:+d}" for g in GAINS))
     for k in ("ar", "vs", "mv"):
-        a = np.array([r for kind, r in rs if kind == k])
+        a = np.array([r for kind, r, _ in rs if kind == k])
         for name, m in (("mediana", np.median(a, 0)), ("p10", np.percentile(a, 10, 0))):
             print(k, f"{name:8}", " ".join(f"{x:5.1f}/{y:<5.1f}" for x, y in zip(m[::2], m[1::2])))
+    print("aislar la voz, voz contra error en dB (entrada > salida): banda -8 dB, banda a la par")
+    for k in ("ar", "vs", "mv"):
+        m = np.median([x for kind, _, x in rs if kind == k], 0)
+        print(k, f"{m[0]:5.1f} > {m[1]:<5.1f}  {m[2]:5.1f} > {m[3]:<5.1f}")

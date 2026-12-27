@@ -2,9 +2,9 @@
 
   DF_LIB=./libsim.so python3 train.py <datos> <salida> --minutes 60
 
-Los micrófonos salen de tres situaciones: lazo con un proceso ideal (el PA emite voz
-limpia), lazo sin proceso (acopla de verdad) y lazo con el modelo actual adentro. La
-tercera es la que importa: el modelo aprende de los acoples que él mismo deja pasar.
+Dos etapas. Primero, aislar la voz directa de la banda, el ruido, otras voces y la propia voz
+que vuelve del PA. Después, el lazo de acople con el modelo actual adentro: el acople depende
+de lo que el proceso hace en cada momento, así que ahí se aprende de los que él deja pasar.
 """
 import argparse
 import os
@@ -20,7 +20,7 @@ from scipy.signal import resample_poly
 import common as c
 
 SEC = 4
-P_TONES = 0.3
+P_TONES = 0.15
 
 
 class Corpus:
@@ -75,7 +75,36 @@ def add_tones(rng, mic, voice, cut):
     return mic / m, voice / m, cut
 
 
-def make(rng, corpus, model, p_model):
+def make_isolate(rng, corpus):
+    """Primera etapa, sin acople: aislar la voz directa de todo lo demás. Banda, ruido, otras
+    voces lejos del micrófono y la propia voz que vuelve del PA y de la sala."""
+    n = SEC * c.SR
+    voice = make_voice(rng, corpus)
+    level = 10 ** (rng.uniform(-36, -10) / 20) / 0.08
+    other = colored_noise(rng, n) * 10 ** (rng.uniform(-50, -12) / 20)
+    if "bleed" in corpus.v and rng.random() < 0.7:
+        b = smooth_eq(rng, corpus.cut(rng, "bleed", n)) * 10 ** (rng.uniform(-28, 4) / 20)
+        if rng.random() < 0.5:  # la banda también llega rebotada
+            b = c.fftconvolve(b, room_unit(rng))[:n]
+        other = other + b
+    if rng.random() < 0.3:  # otra persona, lejos: solo llega con sala
+        far = smooth_eq(rng, corpus.cut(rng, rng.choice(["ar", "vs"]), n))
+        other = other + c.fftconvolve(far, room_unit(rng))[:n] * 10 ** (rng.uniform(-30, -8) / 20)
+    if rng.random() < 0.8:  # la voz que vuelve
+        other = other + c.fftconvolve(voice, room_unit(rng))[:n] * 10 ** (rng.uniform(-30, 0) / 20)
+    if rng.random() < 0.12:  # casi sola: tiene que pasar intacta
+        other = other * 0.02
+    mic, voice = (voice + other) * level, voice * level
+    m = max(1.0, np.abs(mic).max() / 3.9)
+    return (mic / m).astype(np.float32), (voice / m).astype(np.float32), np.ones((n // c.NET_HOP, c.BINS), np.float32)
+
+
+def room_unit(rng):
+    h = c.random_room(rng)
+    return h / np.sqrt((h**2).sum())
+
+
+def make_voice(rng, corpus):
     n = SEC * c.SR
     kinds = {k: w for k, w in (("ar", 0.42), ("vs", 0.40), ("mv", 0.18)) if k in corpus.v}
     kind = rng.choice(list(kinds), p=np.array(list(kinds.values())) / sum(kinds.values()))
@@ -88,6 +117,13 @@ def make(rng, corpus, model, p_model):
         voice *= np.convolve(env, np.hanning(481) / np.hanning(481).sum(), "same").astype(np.float32)
     if rng.random() < 0.04:
         voice[:] = 0
+    return voice
+
+
+def make(rng, corpus, model, p_model):
+    """Segunda etapa: el lazo de acople, con el proceso adentro."""
+    n = SEC * c.SR
+    voice = make_voice(rng, corpus)
     level = 10 ** (rng.uniform(-34, -12) / 20) / 0.08
     voice *= level
     bleed = colored_noise(rng, n) * 10 ** (rng.uniform(-55, -25) / 20)
@@ -123,7 +159,7 @@ def make(rng, corpus, model, p_model):
     return np.clip(mic, -4, 4).astype(np.float32), voice.astype(np.float32), cut
 
 
-def worker(seed, d, weights, q, batch, ready):
+def worker(seed, d, weights, q, batch, ready, isolate):
     torch.set_num_threads(1)
     rng, corpus = np.random.default_rng(seed), Corpus(Path(d), "train")
     model, stamp, net = None, 0, c.Net()
@@ -133,7 +169,9 @@ def worker(seed, d, weights, q, batch, ready):
             if model:
                 c.lib().df_free(model)
             model = c.load_model(weights)
-        xs = [make(rng, corpus, model, 0.75 if model else 0.0) for _ in range(batch)]
+        p = isolate.value  # parte de ejemplos sin lazo
+        xs = [make_isolate(rng, corpus) if rng.random() < p else make(rng, corpus, model, 0.75 if model else 0.0)
+              for _ in range(batch)]
         z = reduce(net, *(torch.from_numpy(np.stack([x[j] for x in xs])) for j in (0, 1, 2)))
         q.put(z.numpy())
 
@@ -188,6 +226,7 @@ def main():
     a.add_argument("--minutes", type=float, default=60)
     a.add_argument("--batch", type=int, default=8)
     a.add_argument("--bands", type=int, default=0, help="bandas al azar por paso en la parte compartida (0 = todas)")
+    a.add_argument("--isolate", type=float, default=0.6, help="fracción del tiempo solo para aislar la voz")
     a.add_argument("--workers", type=int, default=2)
     a.add_argument("--threads", type=int, default=2)
     a.add_argument("--device", default="cpu", help="cpu, mps o cuda")
@@ -225,8 +264,9 @@ def main():
     if a.resume or step:
         with_ema(lambda: net.export(live))
         ready.value = max(1, step)
+    isolate = ctx.Value("d", 1.0 if spent / a.minutes < a.isolate else 0.4)
     seed = int.from_bytes(os.urandom(4), "little")
-    ps = [ctx.Process(target=worker, args=(seed + i, a.data, live, q, 8, ready), daemon=True)
+    ps = [ctx.Process(target=worker, args=(seed + i, a.data, live, q, 8, ready, isolate), daemon=True)
           for i in range(a.workers)]
     [p.start() for p in ps]
     t0, avg, wait, snap = time.time() - spent * 60, None, 0.0, int(spent // 60)
@@ -236,6 +276,9 @@ def main():
         frac = spent / a.minutes
         if frac >= 1:
             break
+        if isolate.value == 1.0 and frac >= a.isolate:
+            isolate.value = 0.4  # sigue viendo ejemplos sin lazo, para no olvidarse de la voz
+            print("empieza la etapa con el lazo de acople", flush=True)
         for g in opt.param_groups:
             g["lr"] = a.lr * min(1, (step + 1) / 300) * (0.5 * (1 + np.cos(np.pi * frac)) * 0.97 + 0.03)
         tw = time.time()
