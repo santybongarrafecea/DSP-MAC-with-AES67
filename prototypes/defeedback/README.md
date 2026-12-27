@@ -63,5 +63,6 @@ export DF_LIB=build/libsim.so   # .dylib en macOS
 python3 train/prepare.py zips datos
 python3 train/train.py datos corrida --minutes 60
 python3 train/evaluate.py datos corrida/model.bin
+python3 train/compare.py datos corrida/model.bin   # más rápido
 python3 train/demo.py datos corrida/model.bin audios
 ```

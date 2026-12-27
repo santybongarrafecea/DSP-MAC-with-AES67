@@ -148,10 +148,12 @@ class Net(torch.nn.Module):
     una GRU chica, la misma para todas las bandas, que mira cada banda con sus vecinas. Un tono
     que acopla se ve igual en cualquier frecuencia, así que lo aprendido en una sirve en todas."""
 
-    SIDE, SUB, POS = 4, 48, 4
+    POS = 4
 
-    def __init__(self, hidden_in=128, hidden=176):
+    def __init__(self, hidden_in=128, hidden=176, side=4, sub=48):
         super().__init__()
+        self.cfg = dict(hidden_in=hidden_in, hidden=hidden, side=side, sub=sub)
+        self.SIDE, self.SUB = side, sub
         a, b = band_matrices()
         self.register_buffer("to_band", torch.from_numpy(a))
         self.register_buffer("to_bin", torch.from_numpy(b))
@@ -168,16 +170,23 @@ class Net(torch.nn.Module):
     def features(self, power):
         return (torch.log10(power @ self.to_band.T + 1e-8) + 3) * 0.5
 
-    def band_gains(self, feat):
+    def logits(self, feat, bands=None):
+        """Devuelve la salida de la primera parte sola y la completa. bands: calcular la parte
+        compartida solo en esas bandas (al entrenar, para ahorrar memoria y tiempo)."""
         a, _ = self.g1(torch.tanh(self.inp(feat)))
         b, _ = self.g2(a)
         base = self.out(torch.cat([a, b], -1))
         n, t, nb = feat.shape
-        near = torch.nn.functional.pad(feat, (self.SIDE, self.SIDE), mode="replicate")
-        near = near.unfold(2, 2 * self.SIDE + 1, 1)  # [lote, cuadros, bandas, vecinas]
-        x = torch.cat([near, base[..., None] * 0.2, self.pos.expand(n, t, nb, self.POS)], -1)
-        h, _ = self.sub(x.transpose(1, 2).reshape(n * nb, t, -1))
-        return torch.sigmoid(base + self.sub_out(h).reshape(n, nb, t).transpose(1, 2))
+        bands = torch.arange(nb, device=feat.device) if bands is None else bands
+        side = torch.arange(-self.SIDE, self.SIDE + 1, device=feat.device)
+        near = feat[:, :, (bands[:, None] + side).clamp(0, nb - 1)]  # [lote, cuadros, bandas, vecinas]
+        some, m = base[:, :, bands], len(bands)
+        x = torch.cat([near, some[..., None] * 0.2, self.pos[bands].expand(n, t, m, self.POS)], -1)
+        h, _ = self.sub(x.transpose(1, 2).reshape(n * m, t, -1))
+        return base, some + self.sub_out(h).reshape(n, m, t).transpose(1, 2)
+
+    def band_gains(self, feat):
+        return torch.sigmoid(self.logits(feat)[1])
 
     def forward(self, power):
         return self.band_gains(self.features(power)) @ self.to_bin.T
@@ -200,3 +209,14 @@ class Net(torch.nn.Module):
                          (self.sub_out.weight, self.sub_out.bias)):
                 wr(w.T.contiguous()), wr(b)
         os.replace(str(path) + ".tmp", path)
+
+    def save(self, path, state=None):
+        torch.save({"cfg": self.cfg, "state": state or self.state_dict()}, str(path) + ".tmp")
+        os.replace(str(path) + ".tmp", path)
+
+    @classmethod
+    def load(cls, path):
+        d = torch.load(path, map_location="cpu")
+        net = cls(**d["cfg"]) if "cfg" in d else cls()
+        net.load_state_dict(d.get("state", d), strict="cfg" in d)  # los primeros no tenían toda la red
+        return net

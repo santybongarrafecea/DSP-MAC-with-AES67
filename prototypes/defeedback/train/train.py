@@ -15,15 +15,17 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.multiprocessing as mp
+from scipy.signal import resample_poly
 
 import common as c
 
 SEC = 4
-P_TONES = 0.5
+P_TONES = 0.3
 
 
 class Corpus:
     def __init__(self, d, split):
+        self.vary = split == "train"
         self.v = {k: (np.load(d / f"{split}_{k}.npy", mmap_mode="r"), np.load(d / f"{split}_{k}_idx.npy"))
                   for k in ("ar", "vs", "mv", "bleed") if (d / f"{split}_{k}.npy").exists()}
 
@@ -31,9 +33,14 @@ class Corpus:
         x, idx = self.v[kind]
         i = rng.integers(len(idx) - 1)
         a, b = idx[i], idx[i + 1]
-        s = a + rng.integers(max(1, b - a - n))
-        y = np.asarray(x[s : min(s + n, b)], np.float32) / 32768
-        return np.pad(y, (0, n - len(y)))
+        # Velocidad y tono al azar (hasta un 20%): multiplica las voces distintas.
+        up, down = (1, 1) if not self.vary or rng.random() < 0.3 else (10, int(rng.choice([8, 9, 11, 12])))
+        m = n * down // up + down
+        s = a + rng.integers(max(1, b - a - m))
+        y = np.asarray(x[s : min(s + m, b)], np.float32) / 32768
+        if up != down:
+            y = resample_poly(y, up, down).astype(np.float32)
+        return np.pad(y[:n], (0, max(0, n - len(y))))
 
 
 def smooth_eq(rng, x):
@@ -155,16 +162,24 @@ def reduce(net, mic, voice, cut):
                             (sl.square() @ N) / el], 1)
 
 
-def loss_fn(net, z):
-    feat, A, B, P, C, Al, Pl, Cl = z.unbind(1)
-    g = net.band_gains(feat)
+def errors(logits, z, scale=1.0):
+    A, B, P, C, Al, Pl, Cl = z
+    g = torch.sigmoid(logits)
     q = (g + 1e-5) ** 0.3
     mag = A * q.square() - 2 * B * q + C
     # sacar voz cuesta más que dejar pasar un poco de más
     extra = torch.where(q * A < B, 0.6, 0.0) * A * (q - B / A).square()
-    noise = (Al * g.square() - 2 * Pl * g + Cl).sum((1, 2)).clamp(min=0)
+    noise = scale * (Al * g.square() - 2 * Pl * g + Cl).sum((1, 2)).clamp(min=0)
     sdr = torch.log10(noise + 3e-3).mean()  # relación voz / error, en décadas
     return (mag + extra).mean() + 0.25 * (A * q.square() - 2 * P * q + C).mean() + 0.2 * sdr
+
+
+def loss_fn(net, z, bands=None):
+    feat, *z = z.unbind(1)
+    base, full = net.logits(feat, bands)
+    part = z if bands is None else [x[:, :, bands] for x in z]
+    # La primera parte también se corrige sola, en todas las bandas.
+    return errors(full, part, feat.shape[2] / full.shape[2]) + 0.4 * errors(base, z)
 
 
 def main():
@@ -172,72 +187,97 @@ def main():
     a.add_argument("data"), a.add_argument("out")
     a.add_argument("--minutes", type=float, default=60)
     a.add_argument("--batch", type=int, default=8)
+    a.add_argument("--bands", type=int, default=0, help="bandas al azar por paso en la parte compartida (0 = todas)")
     a.add_argument("--workers", type=int, default=2)
     a.add_argument("--threads", type=int, default=2)
-    a.add_argument("--resume", default="")
-    a.add_argument("--only-sub", action="store_true", help="entrena solo la parte compartida entre bandas")
+    a.add_argument("--device", default="cpu", help="cpu, mps o cuda")
+    a.add_argument("--hidden-in", type=int, default=128)
+    a.add_argument("--hidden", type=int, default=176)
+    a.add_argument("--side", type=int, default=4)
+    a.add_argument("--sub", type=int, default=48)
+    a.add_argument("--resume", default="", help="empezar desde los pesos de otro entrenamiento")
     a.add_argument("--lr", type=float, default=1.5e-3)
     a = a.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(0)
     torch.set_num_threads(a.threads)
-    net = c.Net()
-    if a.resume:
-        net.load_state_dict(torch.load(a.resume), strict=False)  # acepta modelos sin la parte por banda
-    if a.only_sub:
-        for k, v in net.named_parameters():
-            v.requires_grad = k.startswith(("sub", "pos"))
+    dev = torch.device(a.device)
+    net = c.Net.load(a.resume) if a.resume else c.Net(a.hidden_in, a.hidden, a.side, a.sub)
+    net.to(dev)
     opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=1e-4)
-    ctx = mp.get_context("fork")
-    q, ready, live = ctx.Queue(6), ctx.Value("i", 0), str(out / "live.bin")
-    if a.resume:
-        net.export(live)
-        ready.value = 1
+    step, spent, last = 0, 0.0, out / "last.pt"
+    ema = {k: v.clone() for k, v in net.state_dict().items()}
+    if last.exists():  # se cortó: sigue donde quedó
+        d = torch.load(last, map_location=dev)
+        net.load_state_dict(d["net"]), opt.load_state_dict(d["opt"])
+        ema, step, spent = d["ema"], d["step"], d["spent"]
+        print(f"retomo en el paso {step}, minuto {spent:.0f}", flush=True)
+
+    def with_ema(f):
+        cur = {k: v.clone() for k, v in net.state_dict().items()}
+        net.load_state_dict(ema)
+        f()
+        net.load_state_dict(cur)
+
+    ctx = mp.get_context("spawn")
+    q, ready, live = ctx.Queue(8), ctx.Value("i", 0), str(out / "live.bin")
+    if a.resume or step:
+        with_ema(lambda: net.export(live))
+        ready.value = max(1, step)
     seed = int.from_bytes(os.urandom(4), "little")
     ps = [ctx.Process(target=worker, args=(seed + i, a.data, live, q, 8, ready), daemon=True)
           for i in range(a.workers)]
     [p.start() for p in ps]
-    t0, step, avg, wait = time.time(), 0, None, 0.0
-    pool, made, rng = deque(maxlen=60 * a.batch), 0, np.random.default_rng(seed)
-    ema = {k: v.clone() for k, v in net.state_dict().items()}
+    t0, avg, wait, snap = time.time() - spent * 60, None, 0.0, int(spent // 60)
+    pool, made, rng = deque(maxlen=max(480, 30 * a.batch)), 0, np.random.default_rng(seed)
     while True:
-        frac = (time.time() - t0) / 60 / a.minutes
+        spent = (time.time() - t0) / 60
+        frac = spent / a.minutes
         if frac >= 1:
             break
         for g in opt.param_groups:
-            g["lr"] = a.lr * min(1, (step + 1) / 100) * (0.5 * (1 + np.cos(np.pi * frac)) * 0.97 + 0.03)
+            g["lr"] = a.lr * min(1, (step + 1) / 300) * (0.5 * (1 + np.cos(np.pi * frac)) * 0.97 + 0.03)
         tw = time.time()
         # Simular cuesta más que entrenar: cada ejemplo queda un rato y se reutiliza.
-        while len(pool) < 24 * a.batch or not q.empty():
-            pool.extend(q.get(timeout=180))
+        while len(pool) < min(240, pool.maxlen) or not q.empty():
+            pool.extend(q.get(timeout=300))
             made += 8
-        pick = rng.choice(len(pool), a.batch, replace=False)
-        z = torch.from_numpy(np.stack([pool[i] for i in pick]))
+            if len(pool) >= 240 and time.time() - tw > 5:
+                break
+        z = torch.from_numpy(np.stack([pool[i] for i in rng.choice(len(pool), a.batch, replace=False)])).to(dev)
         wait += time.time() - tw
-        loss = loss_fn(net, z)
+        nb = z.shape[3]
+        bands = torch.from_numpy(np.sort(rng.choice(nb, a.bands, replace=False))).to(dev) if 0 < a.bands < nb else None
+        loss = loss_fn(net, z, bands)
         opt.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+        norm = torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+        val, norm = loss.item(), norm.item()
+        if not np.isfinite(val) or not np.isfinite(norm):
+            print("paso salteado: error no finito", flush=True)
+            continue
         opt.step()
         step += 1
-        avg = loss.item() if avg is None else 0.98 * avg + 0.02 * loss.item()
+        avg = val if avg is None else 0.99 * avg + 0.01 * val
         with torch.no_grad():
             for k, v in net.state_dict().items():
-                ema[k].lerp_(v, 0.01)
-        if step % 50 == 0:
-            print(f"{step} {(time.time() - t0) / 60:.1f} min  loss {avg:.4f}  espera {wait:.0f}s  simulados {made}", flush=True)
+                ema[k].lerp_(v, min(0.01, 1 / step))
         if step % 100 == 0:
-            cur = {k: v.clone() for k, v in net.state_dict().items()}
-            net.load_state_dict(ema)
-            net.export(live)
-            torch.save(ema, out / "model.pt")
-            net.load_state_dict(cur)
-            if step >= 200:
+            print(f"{step} {spent:.1f} min  loss {avg:.4f}  espera {wait:.0f}s  simulados {made}", flush=True)
+        if step % 200 == 0:
+            with_ema(lambda: (net.export(live), net.save(out / "model.pt")))
+            if step >= 600:
                 ready.value = step
+            torch.save(dict(net=net.state_dict(), opt=opt.state_dict(), ema=ema, step=step, spent=spent),
+                       out / "last.tmp")
+            os.replace(out / "last.tmp", last)
+            if int(spent // 60) > snap:  # una copia por hora, para comparar
+                snap = int(spent // 60)
+                with_ema(lambda: net.export(out / f"hora{snap}.bin"))
     net.load_state_dict(ema)
     net.export(out / "model.bin")
-    torch.save(ema, out / "model.pt")
+    net.save(out / "model.pt")
     print("listo", step)
 
 
