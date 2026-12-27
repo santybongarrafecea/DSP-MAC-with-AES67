@@ -3,10 +3,14 @@
 // Cada 128 muestras (a 48 kHz) una red recurrente chica mira el espectro de las últimas 1024
 // y estima cuánto de cada banda es voz directa; el resto (PA, sala, escenario) se baja.
 //
-// Esas ganancias se aplican como un ecualizador de fase mínima en el tiempo, no sobre la
-// STFT. Con una ventana de síntesis corta, los cortes angostos en la STFT quedan
-// poco profundos (falta la mitad "futura" del filtro): a 500 Hz, un corte de ±300 Hz da 22 dB
-// así y 37 dB con fase mínima, que usa solo el pasado y no agrega latencia al bloque de 64.
+// Hay dos formas de aplicar esas ganancias, según el modelo:
+//  - Síntesis corta (DFF3): se multiplica la STFT y se reconstruye con una ventana de 128.
+//    Agrega 64 muestras (1,3 ms) y respeta la fase de la voz: con ganancias tipo Wiener calculadas con la voz
+//    conocida y una banda 8 dB más baja, deja unos 17 dB de voz contra error.
+//  - Ecualizador de fase mínima (DFF1 y DFF2): no agrega latencia y corta más profundo un tono
+//    angosto, pero al mover rápido los cortes gira la fase y deforma la voz: con esas
+//    mismas ganancias deja unos 8 dB. Una red que corta más suave pierde bastante menos: con los
+//    pesos de la versión 1 la diferencia entre las dos formas es de menos de 1 dB.
 //
 // No depende de nada externo y process() no reserva memoria, así que sirve para el hilo
 // de audio.
@@ -159,7 +163,8 @@ struct Model {
   std::vector<float> to_bin;   // [bins][bands]: ganancia por bin
   Dense in, out;
   Gru g1, g2;
-  // Parte compartida entre bandas (DFF2): cada banda con sus vecinas.
+  bool min_phase = true;  // cómo se aplican las ganancias (ver arriba)
+  // Parte compartida entre bandas (desde DFF2): cada banda con sus vecinas.
   int side = 0, sub = 0, pos_dim = 0;
   std::vector<float> pos;  // [bandas][pos_dim]
   Gru gs;
@@ -172,7 +177,8 @@ struct Model {
       return false;
     }
     int32_t hd[4] = {};
-    bool ok = std::fread(hd, 4, 4, f) == 4 && (hd[0] == 0x31464644 || hd[0] == 0x32464644);  // "DFF1" o "DFF2"
+    bool ok = std::fread(hd, 4, 4, f) == 4 && (hd[0] == 0x31464644 || hd[0] == 0x32464644 || hd[0] == 0x33464644);  // "DFF1" a "DFF3"
+    min_phase = hd[0] != 0x33464644;
     bands = hd[1], hidden_in = hd[2], hidden = hd[3];
     ok = ok && bands > 0 && bands <= kBins && hidden_in > 0 && hidden_in <= 4096 && hidden > 0 &&
          hidden <= 4096;
@@ -194,7 +200,7 @@ struct Model {
     dense(g2.ih, hidden, 3 * hidden);
     dense(g2.hh, hidden, 3 * hidden);
     dense(out, 2 * hidden, bands);
-    if (ok && hd[0] == 0x32464644) {
+    if (ok && hd[0] != 0x31464644) {
       int32_t s[3] = {};
       ok = std::fread(s, 4, 3, f) == 3 && s[0] > 0 && s[0] <= 32 && s[1] > 0 && s[1] <= 1024 && s[2] >= 0 &&
            s[2] <= 64;
@@ -219,11 +225,15 @@ class Processor {
       : m_(m), fft_(kFft), hist_(kFft, 0.0f), wa_(kFft), buf_(kFft), old_(kFft), spec_(kBins),
         raw_(kBins), h_(kBins, cpx(1, 0)), hprev_(h_), feat_(m.bands), hid_(m.hidden_in), cat_(2 * m.hidden), band_(m.bands, 1.0f),
         gain_(kBins, 1.0f), lo_(m.bands), hi_(m.bands), slo_(kBins), shi_(kBins), weight_(kBins),
-        sub_h_(size_t(m.bands) * m.sub, 0.0f), sub_x_(2 * m.side + 2 + m.pos_dim), sub_g_(m.bands, 0.0f) {
+        sub_h_(size_t(m.bands) * m.sub, 0.0f), sub_x_(2 * m.side + 2 + m.pos_dim), sub_g_(m.bands, 0.0f), ws_(2 * kHop), ola_(kHop, 0.0f) {
     m_.g1.init();
     m_.g2.init();
     if (m.sub) m_.gs.init();
     make_window(wa_.data());
+    for (int n = 0; n < 2 * kHop; ++n) {  // con wa_, el producto es una Hann: suma 1
+      const double q = std::sin(kPi * (n + 0.5) / (2.0 * kHop));
+      ws_[n] = float(q * q / wa_[kFft - 2 * kHop + n]);
+    }
     auto range = [](const float* row, int n, int& lo, int& hi) {
       lo = n, hi = 0;
       for (int i = 0; i < n; ++i)
@@ -258,6 +268,30 @@ class Processor {
   void process(float* io) {
     std::memmove(hist_.data(), hist_.data() + kHop, sizeof(float) * (kFft - kHop));
     std::memcpy(hist_.data() + kFft - kHop, io, sizeof(float) * kHop);
+    if (m_.min_phase) equalize(io);
+    else synthesize(io);
+  }
+
+  // Latencia que agrega el proceso, además del bloque de 64.
+  int latency() const { return m_.min_phase ? 0 : kHop; }
+
+  const std::vector<float>& band_gains() const { return band_; }
+
+ private:
+  void synthesize(float* io) {
+    for (int n = 0; n < kFft; ++n) buf_[n] = hist_[n] * wa_[n];
+    fft_.forward(buf_.data(), spec_.data());
+    if (tick_++ % kNetEvery == 0) infer();
+    for (int k = 0; k < kBins; ++k) spec_[k] *= gain_[k];
+    fft_.inverse(spec_.data(), buf_.data());
+    const float* y = buf_.data() + kFft - 2 * kHop;
+    for (int n = 0; n < kHop; ++n) {
+      io[n] = ola_[n] + y[n] * ws_[n];
+      ola_[n] = y[kHop + n] * ws_[kHop + n];
+    }
+  }
+
+  void equalize(float* io) {
     std::swap(h_, hprev_);  // hprev_ = filtro del bloque anterior
     if (tick_++ % kNetEvery == 0) {
       for (int n = 0; n < kFft; ++n) buf_[n] = hist_[n] * wa_[n];
@@ -280,9 +314,6 @@ class Processor {
     }
   }
 
-  const std::vector<float>& band_gains() const { return band_; }
-
- private:
   // Ganancia por bin -> respuesta de fase mínima, por cepstrum.
   void design() {
     for (int k = 0; k < kBins; ++k) spec_[k] = std::log(std::max(gain_[k], kMinGain));
@@ -350,6 +381,7 @@ class Processor {
   std::vector<int> lo_, hi_, slo_, shi_;
   std::vector<float> weight_;
   std::vector<float> sub_h_, sub_x_, sub_g_;
+  std::vector<float> ws_, ola_;
   uint32_t tick_ = 0;
 };
 

@@ -50,11 +50,6 @@ def dbr(a, b):
     return 20 * np.log10(a / b + 1e-9)
 
 
-def si_sdr(y, s):
-    a = (y @ s) / (s @ s)
-    return 10 * np.log10(((a * s) ** 2).sum() / (((y - a * s) ** 2).sum() + 1e-12))
-
-
 def sdr_eq(y, s, taps=512):
     """Voz contra error, aceptando que la voz salga ecualizada (filtro de hasta 11 ms): una
     corrección de tono no cuenta como error, un tono que queda sonando sí."""
@@ -124,20 +119,20 @@ def scene(args):
     clean = c.process(model, voice)
     d = lambda x: x[:end]
     ref = voice[:end]
-    r["sdr_voz_sola"] = si_sdr(d(clean), ref)
+    r["sdr_voz_sola"] = sdr_eq(d(clean), ref)
     r["nivel_voz_sola"] = dbr(rms(d(clean)), rms(ref))
     # Bajar el volumen parejo también "da" margen, así que ese nivel se descuenta.
     r["extra"] = r["max_con"] - r["max_sin"] + min(0.0, r["nivel_voz_sola"])
     r["escenario"] = dbr(rms(c.process(model, bleed)[SR:]), rms(bleed[SR:]))
     # Voz cantando o hablando con la banda 8 dB abajo: cuánto se despega la voz.
     mix = voice + bleed * 10 ** (7 / 20)
-    r["sdr_banda_sin"] = si_sdr(mix[:end], voice[:end])
-    r["sdr_banda_con"] = si_sdr(d(c.process(model, mix)), ref)
+    r["sdr_banda_sin"] = sdr_eq(mix[:end], voice[:end])
+    r["sdr_banda_con"] = sdr_eq(d(c.process(model, mix)), ref)
     for tag, db in (("m3", -3), ("p3", 3), ("p6", 6)):
         g = 10 ** (db / 20)
         for w, m in (("sin", None), ("con", model)):
             _, out = c.closed_loop(m, voice, noise, h, g, limit=1.0)
-            r[f"sdr_{tag}_{w}"] = si_sdr(d(out), ref)
+            r[f"sdr_{tag}_{w}"] = sdr_eq(d(out), ref)
     return r
 
 

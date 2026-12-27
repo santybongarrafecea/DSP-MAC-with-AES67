@@ -132,10 +132,12 @@ int main(int argc, char** argv) {
   for (int c = 0; c < w.channels; ++c) {
     Processor p(m);
     p.set_strength(low, high);
-    std::vector<float> b((frames + kHop - 1) / kHop * kHop, 0.0f);
+    // Se compensa el retardo para que entrada y salida queden alineadas.
+    const size_t late = size_t(p.latency());
+    std::vector<float> b((frames + late + kHop - 1) / kHop * kHop, 0.0f);
     for (size_t i = 0; i < frames; ++i) b[i] = w.x[i * w.channels + c];
     for (size_t t = 0; t + kHop <= b.size(); t += kHop) p.process(&b[t]);
-    for (size_t i = 0; i < frames; ++i) w.x[i * w.channels + c] = b[i];
+    for (size_t i = 0; i < frames; ++i) w.x[i * w.channels + c] = b[i + late];
   }
   if (!write_wav(argv[3], w)) return std::fprintf(stderr, "no se pudo escribir %s\n", argv[3]), 1;
   return 0;

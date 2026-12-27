@@ -7,9 +7,10 @@ mixer a propósito: es para decidir de oído si vale la pena integrarlo.
 ## Cómo funciona
 
 - `src/defeedback.hpp`: el procesador, sin dependencias ni reservas de memoria al procesar.
-  La red mira las últimas 1024 muestras; el resultado se aplica como un ecualizador de fase
-  mínima que cambia cada 128 muestras. Trabaja en bloques de 64 a 48 kHz y no agrega latencia
-  a ese bloque (1,3 ms).
+  La red mira las últimas 1024 muestras y cambia los cortes cada 128, en bloques de 64 a 48 kHz.
+  Los modelos nuevos aplican los cortes con una síntesis corta, que agrega 64 muestras: 2,7 ms en
+  total con el bloque. Las versiones 1 y 2 usan un ecualizador de fase mínima, que no agrega
+  latencia (1,3 ms) pero aísla algo peor: con los mismos pesos, entre 0 y 2 dB.
 - Una red recurrente chica (unos 400 mil parámetros) da cada 2,7 ms una ganancia por banda, en
   94 bandas: de 47 Hz abajo y cada vez más anchas hacia los agudos. Una parte mira todo el
   espectro y reconoce la voz; otra, compartida entre bandas, busca tonos que insisten. Corre en

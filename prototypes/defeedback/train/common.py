@@ -194,7 +194,7 @@ class Net(torch.nn.Module):
     def export(self, path):
         nb, hi = self.inp.in_features, self.inp.out_features
         with open(str(path) + ".tmp", "wb") as f:
-            np.array([0x32464644, nb, hi, self.g1.hidden_size], np.int32).tofile(f)
+            np.array([0x33464644, nb, hi, self.g1.hidden_size], np.int32).tofile(f)
             wr = lambda t: t.detach().cpu().numpy().astype(np.float32).tofile(f)
             wr(self.to_band), wr(self.to_bin)
             for w, b in [(self.inp.weight, self.inp.bias)] + [
