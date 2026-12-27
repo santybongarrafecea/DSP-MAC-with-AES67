@@ -82,6 +82,7 @@ std::vector<CatalogEntry> builtin_catalog() {
       {"builtin:gain", "Ganancia", "DSP", {}, ""},
       {"builtin:hpf", "Pasa altos", "DSP", {}, ""},
       {"builtin:delay", "Retardo", "DSP", {}, ""},
+      {kDeFeedbackId, "De-feedback", "DSP", {}, ""},
   };
 }
 
@@ -118,6 +119,7 @@ std::vector<CatalogEntry> system_catalog(const std::vector<std::string>& extra_v
 
 std::vector<CatalogEntry> catalog_with(const std::vector<Vst3Found>& found) {
   std::vector<CatalogEntry> out = builtin_catalog();
+  const size_t own = out.size();  // los propios quedan primeros
 #if defined(__APPLE__)
   std::vector<std::string> names;
   for (const auto& a : host::list_audio_units()) names.push_back(a.name);
@@ -137,7 +139,7 @@ std::vector<CatalogEntry> catalog_with(const std::vector<Vst3Found>& found) {
     e.hidden = au_keys.count(key(e)) > 0;
     out.push_back(std::move(e));
   }
-  std::stable_sort(out.begin() + 3, out.end(), [](const CatalogEntry& a, const CatalogEntry& b) {
+  std::stable_sort(out.begin() + std::ptrdiff_t(own), out.end(), [](const CatalogEntry& a, const CatalogEntry& b) {
     return lower(a.maker + "\x01" + a.name + "\x01" + a.format) <
            lower(b.maker + "\x01" + b.name + "\x01" + b.format);
   });
@@ -170,6 +172,15 @@ std::string pick_variant(const CatalogEntry& e, int channels) {
     for (const auto& v : e.variants)
       if (variant_kind(v) == want) return v;
   return e.variants.front();
+}
+
+bool is_feedback_plugin(const CatalogEntry& e) {
+  if (e.id == kDeFeedbackId) return true;
+  const std::string n = lower(e.name);
+  for (const char* k : {"feedback", "fdbk", "howl"}) {
+    if (n.find(k) != std::string::npos) return true;
+  }
+  return false;
 }
 
 bool is_pitch_plugin(const CatalogEntry& e) {

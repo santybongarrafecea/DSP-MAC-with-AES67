@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "host/defeedback_processor.hpp"
+
 #if defined(__APPLE__)
 #include "host/au_processor.hpp"
 #endif
@@ -120,6 +122,7 @@ std::unique_ptr<Processor> create_processor(const std::string& type,
   if (type == "gain") return std::make_unique<GainProcessor>(num(0, 0.0f));
   if (type == "hpf") return std::make_unique<HighPassProcessor>(num(0, 80.0f));
   if (type == "delay") return std::make_unique<DelayProcessor>(uint32_t(num(0, 0.0f)));
+  if (type == "defeedback") return create_defeedback(error);
   if (type == "au") {
 #if defined(__APPLE__)
     if (args.empty()) {

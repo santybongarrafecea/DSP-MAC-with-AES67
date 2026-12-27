@@ -24,6 +24,13 @@ constexpr int kMonoToStereo = -2;
 // Plugins de afinación (Auto-Tune, Waves Tune, Melodyne...): los únicos que acepta el slot de pitch.
 bool is_pitch_plugin(const CatalogEntry& e);
 
+// El de-feedback propio (red neuronal, ver host/defeedback_processor.hpp).
+constexpr const char* kDeFeedbackId = "builtin:defeedback";
+
+// Supresores de acople (el propio, X-FDBK...), por nombre: van primeros en la lista del slot de
+// de-feedback. Es solo el orden; ese slot acepta cualquier plugin.
+bool is_feedback_plugin(const CatalogEntry& e);
+
 // Nombre para mostrar: saca el prefijo del fabricante ("Waves: ") y las marcas de
 // formato ("Mono", "Stereo", "(m)", "(s)", "M/S"...).
 std::string display_name(const std::string& au_name, std::string* maker = nullptr);

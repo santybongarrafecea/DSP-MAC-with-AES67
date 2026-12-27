@@ -21,6 +21,7 @@ add_library(aes67_ptp
   src/engine/discovery.cpp
   src/host/builtin.cpp
   src/host/rack.cpp
+  src/host/defeedback_processor.cpp
   src/util/json.cpp
   src/control/ws_server.cpp
   src/control/mixer_api.cpp
@@ -31,6 +32,8 @@ add_library(aes67_ptp
   src/engine/coreaudio_engine.cpp
   src/engine/midi_input.cpp
 )
+# La red del de-feedback: vectorizar los productos necesita -ffast-math.
+set_source_files_properties(src/host/defeedback_processor.cpp PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math")
 if(APPLE)
   enable_language(OBJCXX)
   target_sources(aes67_ptp PRIVATE src/host/au_processor.cpp src/host/editor_mac.mm)
@@ -127,7 +130,7 @@ add_executable(test_app tests/test_app.cpp)
 target_link_libraries(test_app PRIVATE dsp_app)
 add_test(NAME test_app COMMAND test_app $<TARGET_FILE:aes67-dsp>)
 set_tests_properties(test_app PROPERTIES TIMEOUT 60)
-foreach(t test_messages test_servo test_slave test_aes67 test_rack test_control)
+foreach(t test_messages test_servo test_slave test_aes67 test_rack test_control test_defeedback)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE aes67_ptp)
   add_test(NAME ${t} COMMAND ${t})

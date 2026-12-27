@@ -57,6 +57,12 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 .keypanel .tunebyp:disabled { opacity: .45; }
 .keypanel .kres { margin-top: 10px; font-size: 11px; color: #222; }
 .keypanel .kres .bad { color: #8a1c1c; }
+/* De-feedback: un botón al final de la cadena. Apagado se ve como un botón más; activo, en naranja. */
+.fb { display: flex; height: 100%; min-height: 34px; }
+.fb .fbon { flex: 1 1 auto; min-width: 0; padding: 2px 4px; border: 1px solid var(--dark); background: var(--btn); font-size: 11px; font-weight: 700; line-height: 13px; overflow-wrap: anywhere; }
+.fb .fbon.on { background: var(--accent); }
+.fb .fbon.dim { background: var(--btn-off); color: #555; }
+.fb .fbsel { flex: 0 0 24px; min-width: 24px; padding: 0; border: 1px solid var(--dark); border-left: 0; background: var(--btn); font-size: 10px; }
 .slot.empty.pitch { font-size: 10px; font-weight: 700; letter-spacing: .05em; }
 /* Una grilla: columnas = canales, filas = secciones. Así cada sección mide lo mismo en
    todos los canales: si un nombre de plugin ocupa dos líneas, esa fila crece en todos. */
@@ -205,7 +211,7 @@ body.phone[data-page=canal] { --strip-w: min(360px, calc(100vw - 16px)); }
 body.phone[data-page=canal] .chead { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--panel); }
 body.phone[data-page=canal] .chead button { flex: 0 0 64px; height: 48px; border: 1px solid var(--line); background: var(--btn); font-size: 20px; font-weight: 700; }
 body.phone[data-page=canal] .chead span { flex: 1 1 auto; text-align: center; font-weight: 700; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-body.phone[data-page=canal] .slot, body.phone[data-page=canal] .tbtn, body.phone[data-page=canal] select.input { min-height: 44px; font-size: 14px; }
+body.phone[data-page=canal] .slot, body.phone[data-page=canal] .tbtn, body.phone[data-page=canal] .fb button, body.phone[data-page=canal] select.input { min-height: 44px; font-size: 14px; }
 </style>
 </head>
 <body>
@@ -311,6 +317,7 @@ const ROWS = ['pitch', 'input', 'inmeter', 'bypass'];
 function rowsFor(slots) {
   const r = ROWS.filter((x) => x !== 'pitch' || (state && state.pitch_slot !== undefined));
   for (let j = 0; j < slots; j++) r.push('slot' + j);
+  if (state && state.feedback_slot !== undefined) r.push('feedback');
   return r.concat(['outmeter', 'output', 'mute', 'name', 'bottom']);
 }
 
@@ -330,7 +337,7 @@ function render() {
     document.getElementById('cname').textContent = (phoneStrip + 1) + ' · ' + (cs ? cs.name : '');
   }
   mixer.style.gridTemplateColumns = single ? 'var(--strip-w)' : 'repeat(' + n + ', var(--strip-w))';
-  mixer.style.gridTemplateRows = rows.map((r) => (r.startsWith('slot') || r === 'pitch') ? 'minmax(34px, auto)' : 'auto').join(' ');
+  mixer.style.gridTemplateRows = rows.map((r) => (r.startsWith('slot') || r === 'pitch' || r === 'feedback') ? 'minmax(34px, auto)' : 'auto').join(' ');
   mixer.innerHTML = '';
   if (typeof phoneInit === 'function') phoneInit();
   const place = (node, col, row) => {
@@ -418,6 +425,7 @@ function render() {
     };
     for (let j = 0; j < state.slots; j++) slotCell(j, 'slot' + j);
     if (state.pitch_slot !== undefined) slotCell(state.pitch_slot, 'pitch');
+    if (state.feedback_slot !== undefined) place(feedbackCell(i, s, e), i, 'feedback');
 
     const c4 = div('cell', meterHtml('out', 130, ['0', '-12', '-24', '-36', '-48', '-60']));
     e.outBar = c4.querySelector('.bar > div'); place(c4, i, 'outmeter');
@@ -474,7 +482,7 @@ function render() {
     // Latencia total del canal en muestras: plugins + lo que suma su grupo de delay.
     const totLat = (s.latency || 0) + (s.comp || 0);
     tot.textContent = totLat + ' smp';
-    e.total = tot; e.lat = s.latency; e.comp = s.comp || 0; e.anyUsed = s.slots.some((p) => p && !p.bypass && !s.bypass);
+    e.total = tot; e.lat = s.latency; e.comp = s.comp || 0; e.anyUsed = s.slots.some((p, j) => p && (j === state.feedback_slot || (!p.bypass && !s.bypass)));
     c7.appendChild(g); c7.appendChild(tot); place(c7, i, 'bottom');
   });
 
@@ -511,6 +519,33 @@ function render() {
   const audioName = { coreaudio: 'PLACA', aes67: 'AES67', demo: 'DEMO' }[(state.info && state.info.audio) || 'aes67'] || 'AES67';
   document.getElementById('chip-io').textContent = audioName + ' ' + state.inputs.length + '×' + state.strips.length;
   if (state.info && state.info.rate) document.getElementById('chip-rate').textContent = (state.info.rate / 1000) + ' kHz · ' + (state.info.block || 48) + ' smp';
+}
+
+// Botón de de-feedback del canal. La primera vez carga el propio y queda activo; después
+// solo activa y desactiva. La flecha permite elegir otro plugin.
+function feedbackCell(i, s, e) {
+  const j = state.feedback_slot, p = s.slots[j];
+  const c = document.createElement('div'); c.className = 'cell';
+  const w = document.createElement('div'); w.className = 'fb';
+  const b = document.createElement('button'), sel = document.createElement('button');
+  const on = !!p && !p.bypass;
+  b.className = 'fbon' + (on ? (s.bypass ? ' dim' : ' on') : '');
+  b.textContent = p && p.id !== state.feedback_default ? p.name : 'DE-FEEDBACK';
+  b.setAttribute('aria-pressed', String(on));
+  b.setAttribute('aria-label', (p ? p.name : 'De-feedback') + ' del canal ' + (i + 1));
+  b.title = (on ? (s.bypass ? 'Activado, pero el canal está en BYPASS' : 'Activo: tocá para desactivarlo') : 'Tocá para activar el de-feedback') +
+    (p && p.latency ? ' · latencia ' + (p.latency / state.sample_rate * 1000).toFixed(2) + ' ms, esté activo o no' : '');
+  b.onclick = () => {
+    if (p) { send({ cmd: 'slot.bypass', strip: i, slot: j, value: on }); return; }
+    send({ cmd: 'slot.insert', strip: i, slot: j, plugin: state.feedback_default });
+  };
+  sel.className = 'fbsel'; sel.textContent = '▼'; sel.title = 'Elegir el de-feedback';
+  sel.setAttribute('aria-label', 'Elegir el de-feedback del canal ' + (i + 1));
+  sel.onclick = (ev) => { if (p) feedbackMenu(i, ev.clientX, ev.clientY); else pickPlugin(i, j, null); };
+  // El plugin corre aunque esté desactivado, así que su uso de DSP siempre cuenta.
+  if (p) e.loads[j] = { node: sel, lat: p.latency, off: false };
+  w.appendChild(b); w.appendChild(sel); c.appendChild(w);
+  return c;
 }
 
 function rename(node, i, old) {
@@ -649,21 +684,44 @@ function slotMenu(i, j, x, y) {
   setTimeout(() => document.addEventListener('pointerdown', function h(ev) { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('pointerdown', h); } }), 0);
 }
 
+function feedbackMenu(i, x, y) {
+  const j = state.feedback_slot, p = state.strips[i].slots[j];
+  const items = [['Elegir otro…', () => pickPlugin(i, j, null)]];
+  if (p.id !== state.feedback_default) items.push(['Abrir ' + p.name, () => openPlugin(i, j)]);
+  items.push(['Quitar (libera DSP y latencia)', () => send({ cmd: 'slot.remove', strip: i, slot: j })]);
+  showMenu(items, x, y);
+}
+function showMenu(items, x, y) {
+  closeAll();
+  const menu = document.createElement('div'); menu.className = 'menu';
+  items.forEach(([label, fn]) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { closeAll(); fn(); }; menu.appendChild(b); });
+  document.body.appendChild(menu);
+  menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 4) + 'px';
+  menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 4) + 'px';
+  setTimeout(() => document.addEventListener('pointerdown', function h(ev) { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('pointerdown', h); } }), 0);
+}
+
 function pickPlugin(i, j, btn) {
   closeAll();
   const ov = document.createElement('div'); ov.className = 'overlay';
   ov.innerHTML = '<div class="dialog" role="dialog" aria-label="Elegir plugin"><h2></h2>' +
     '<input class="search" placeholder="Buscar plugin" aria-label="Buscar plugin"><div class="latbar"></div><div class="list"></div>' +
     '<div class="actions"><button class="hbtn">Cancelar</button></div></div>';
-  const pitchOnly = j === state.pitch_slot;
-  ov.querySelector('h2').textContent = state.strips[i].name + (pitchOnly ? ' · afinación' : ' · slot ' + (j + 1));
+  const pitchOnly = j === state.pitch_slot, fbSlot = j === state.feedback_slot;
+  // En el slot de de-feedback van primero el propio y los demás supresores de acople; el propio
+  // no se ofrece en los otros slots.
+  const rank = (p) => p.id === state.feedback_default ? 0 : p.feedback ? 1 : 2;
+  ov.querySelector('h2').textContent = state.strips[i].name + (pitchOnly ? ' · afinación' : fbSlot ? ' · de-feedback' : ' · slot ' + (j + 1));
   const list = ov.querySelector('.list'), search = ov.querySelector('.search');
   const draw = () => {
     const q = search.value.toLowerCase();
     list.innerHTML = '';
     let maker = null;
-    catalog.filter((p) => !p.hidden && (!pitchOnly || p.pitch) && (!q || p.name.toLowerCase().includes(q) || p.maker.toLowerCase().includes(q))).forEach((p) => {
-      if (p.maker !== maker) { maker = p.maker; const h = document.createElement('div'); h.className = 'maker'; h.textContent = maker || 'Otros'; list.appendChild(h); }
+    const found = catalog.filter((p) => !p.hidden && (!pitchOnly || p.pitch) && (fbSlot || p.id !== state.feedback_default) && (!q || p.name.toLowerCase().includes(q) || p.maker.toLowerCase().includes(q)));
+    if (fbSlot) found.sort((a, b) => rank(a) - rank(b));
+    found.forEach((p) => {
+      const group = fbSlot && rank(p) < 2 ? 'De-feedback' : p.maker;
+      if (group !== maker) { maker = group; const h = document.createElement('div'); h.className = 'maker'; h.textContent = maker || 'Otros'; list.appendChild(h); }
       const b = document.createElement('button'); b.className = 'item'; b.textContent = p.name;
       if (p.format) { const f = document.createElement('span'); f.className = 'fmt'; f.textContent = p.format; b.appendChild(f); }
       if (p.latency !== undefined || p.latency_error) {
@@ -714,7 +772,7 @@ function pickPlugin(i, j, btn) {
     bar.appendChild(t); bar.appendChild(btn);
   };
   drawLatBar();
-  if (slotClip) {
+  if (slotClip && !fbSlot) {
     // Pegar el plugin copiado (con todo su ajuste) en este slot.
     const pb = document.createElement('button'); pb.className = 'hbtn';
     pb.textContent = 'Pegar ' + slotClip.name;

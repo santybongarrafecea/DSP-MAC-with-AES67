@@ -25,7 +25,8 @@ namespace dspaes::mixer {
 
 constexpr int kSlots = 8;        // slots comunes (0..7)
 constexpr int kPitchSlot = 8;    // slot de afinación (Auto-Tune, etc.): se procesa primero
-constexpr int kAllSlots = 9;
+constexpr int kFeedbackSlot = 9; // slot de de-feedback: se procesa último, con su botón propio
+constexpr int kAllSlots = 10;
 constexpr int kGroups = 3;  // grupos de delay 1..3 (0 = sin grupo)
 
 struct SlotInfo {
@@ -148,6 +149,8 @@ class Mixer {
     std::atomic<float> in_peak{0}, out_peak{0};
     std::array<SlotCtl, kAllSlots> slots;
     float gain = 1.0f;  // solo audio: rampa de mute
+    float fb_mix = 0.0f;  // solo audio: 0 = señal sin de-feedback, 1 = con de-feedback
+    const host::Processor* fb_proc = nullptr;  // solo audio: para notar un plugin nuevo
   };
   struct Graph {
     struct Slot {
@@ -167,6 +170,9 @@ class Mixer {
   bool check(int strip, int slot, std::string& error) const;
   uint32_t strip_latency(const StripModel& s) const;
   void publish();  // con mutex_ tomado
+  // Audio: slot de de-feedback. El plugin sigue corriendo aunque esté desactivado, así
+  // al activarlo ya viene escuchando, y se pasa de una señal a la otra sin clicks.
+  void process_feedback(StripCtl& c, Graph::Slot& sl, bool on, float* const* io, int channels, uint32_t frames);
 
   int inputs_;
   int outputs_;
@@ -184,6 +190,7 @@ class Mixer {
   uint64_t engine_last_ns_ = 0;
   std::atomic<Graph*> in_use_{nullptr};
   std::vector<std::vector<float>> scratch_;
+  std::array<std::vector<float>, 2> dry_;  // señal sin procesar del slot de de-feedback
   std::chrono::steady_clock::time_point last_meter_;
 };
 
