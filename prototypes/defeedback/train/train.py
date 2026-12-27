@@ -248,7 +248,7 @@ def main():
     step, spent, last = 0, 0.0, out / "last.pt"
     ema = {k: v.clone() for k, v in net.state_dict().items()}
     if last.exists():  # se cortó: sigue donde quedó
-        d = torch.load(last, map_location=dev)
+        d = torch.load(last, map_location=dev, weights_only=False)  # archivo propio; los viejos traen un número de numpy
         net.load_state_dict(d["net"]), opt.load_state_dict(d["opt"])
         ema, step, spent = d["ema"], d["step"], d["spent"]
         print(f"retomo en el paso {step}, minuto {spent:.0f}", flush=True)
@@ -280,7 +280,7 @@ def main():
             isolate.value = 0.4  # sigue viendo ejemplos sin lazo, para no olvidarse de la voz
             print("empieza la etapa con el lazo de acople", flush=True)
         for g in opt.param_groups:
-            g["lr"] = a.lr * min(1, (step + 1) / 300) * (0.5 * (1 + np.cos(np.pi * frac)) * 0.97 + 0.03)
+            g["lr"] = float(a.lr * min(1, (step + 1) / 300) * (0.5 * (1 + np.cos(np.pi * frac)) * 0.97 + 0.03))
         tw = time.time()
         # Simular cuesta más que entrenar: cada ejemplo queda un rato y se reutiliza.
         while len(pool) < min(240, pool.maxlen) or not q.empty():
