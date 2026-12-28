@@ -131,6 +131,7 @@ class MonoFold : public host::Processor {
   bool set_state(const std::string& b) override { return inner_->set_state(b); }
   host::NativeKind native_kind() const override { return inner_->native_kind(); }
   void* native_handle() const override { return inner_->native_handle(); }
+  void set_tempo(double bpm) override { inner_->set_tempo(bpm); }
 
  private:
   std::unique_ptr<host::Processor> inner_;
@@ -250,6 +251,8 @@ bool Mixer::insert(int strip, int slot, const std::string& plugin_id, std::strin
   sm.name = entry.name;
   sm.proc = std::shared_ptr<host::Processor>(std::move(p));
   sm.byp = std::move(byp);
+  sm.taps.clear();
+  sm.proc->set_tempo(tempo_);
   auto& sc = ctl_[size_t(strip)].slots[size_t(slot)];
   sc.bypass = false;
   sc.last_ns = sc.ns.load();
@@ -426,7 +429,11 @@ bool Mixer::set_stereo_from(int strip, int from, std::string& error) {
   for (int j = 0; j < kAllSlots; ++j) {
     if (!old[size_t(j)].proc) continue;
     // Si mientras tanto cambió el slot, se respeta lo nuevo (si quedó con otros canales, se saca).
-    if (m.slots[size_t(j)].proc == old[size_t(j)].proc) m.slots[size_t(j)] = fresh[size_t(j)];
+    if (m.slots[size_t(j)].proc == old[size_t(j)].proc) {
+      fresh[size_t(j)].taps = m.slots[size_t(j)].taps;
+      fresh[size_t(j)].proc->set_tempo(tempo_);
+      m.slots[size_t(j)] = fresh[size_t(j)];
+    }
     else if (m.slots[size_t(j)].proc && m.slots[size_t(j)].mode != slot_mode(from, j)) m.slots[size_t(j)] = SlotModel{};
   }
   const int ch = from >= 0 ? 2 : 1;
@@ -494,6 +501,27 @@ bool Mixer::set_param(int strip, int slot, uint32_t id, float value, std::string
   return true;
 }
 
+bool Mixer::set_tap(int strip, int slot, uint32_t id, const std::string& division, std::string& error) {
+  if (!check(strip, slot, error) || slot < 0) return false;
+  std::lock_guard<std::mutex> lk(mutex_);
+  auto& sm = model_[size_t(strip)].slots[size_t(slot)];
+  if (!sm.proc) {
+    error = "el slot está vacío";
+    return false;
+  }
+  if (division.empty()) sm.taps.erase(id);
+  else sm.taps[id] = division;
+  return true;
+}
+
+void Mixer::set_tempo(double bpm) {
+  std::lock_guard<std::mutex> lk(mutex_);
+  tempo_ = bpm;
+  for (auto& s : model_)
+    for (auto& sl : s.slots)
+      if (sl.proc) sl.proc->set_tempo(bpm);
+}
+
 std::shared_ptr<host::Processor> Mixer::processor(int strip, int slot) const {
   std::string e;
   if (!check(strip, slot, e) || slot < 0) return nullptr;
@@ -544,6 +572,7 @@ std::vector<StripInfo> Mixer::info() const {
       so.name = s.name;
       so.bypass = ctl_[i].slots[size_t(j)].bypass;
       so.latency = s.proc->latency_samples();
+      so.taps = s.taps;
     }
   }
   return out;

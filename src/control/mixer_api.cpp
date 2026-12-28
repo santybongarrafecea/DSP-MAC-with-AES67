@@ -108,6 +108,20 @@ std::string MixerApi::state_message() const {
     j["shows"] = shows;
   }
   j["key"] = key_json();
+  {
+    Json t = Json::object();
+    t["set"] = tempo_set_;
+    t["bpm"] = bpm_;
+    j["tempo"] = t;
+    Json ds = Json::array();
+    for (const auto& d : divisions()) {
+      Json o = Json::object();
+      o["id"] = d.id;
+      o["label"] = d.label;
+      ds.push_back(o);
+    }
+    j["divisions"] = ds;
+  }
   j["groups"] = mixer::kGroups;
   j["sample_rate"] = mixer_.sample_rate();
   j["info"] = info_;
@@ -226,6 +240,11 @@ Json MixerApi::slot_json(int i, int j, const mixer::SlotInfo& sl) const {
     for (size_t k = 0; k < ps.size(); ++k) params[std::to_string(ps[k].id)] = vals[k];
   }
   so["params"] = params;
+  if (!sl.taps.empty()) {
+    Json taps = Json::object();
+    for (const auto& [id, div] : sl.taps) taps[std::to_string(id)] = div;
+    so["taps"] = taps;
+  }
   return so;
 }
 
@@ -266,6 +285,11 @@ Json MixerApi::snapshot() const {
     k["scale"] = key_scale_;
     snap["key"] = k;
   }
+  if (tempo_set_) {
+    Json t = Json::object();
+    t["bpm"] = bpm_;
+    snap["tempo"] = t;
+  }
   return snap;
 }
 
@@ -298,6 +322,12 @@ bool MixerApi::apply_slot(int s, int j, const Json& so, const mixer::SlotInfo& h
       mixer_.set_param(s, j, uint32_t(std::stoul(k)), float(v.as_number()), e);
     }
   }
+  // Vínculos con el tempo: los guardados reemplazan a los que había.
+  for (const auto& [k, div] : have.taps) mixer_.set_tap(s, j, k, "", e);
+  for (const auto& [k, v] : so.get("taps").members()) {
+    if (find_division(v.as_string())) mixer_.set_tap(s, j, uint32_t(std::stoul(k)), v.as_string(), e);
+  }
+  sync_slot(s, j);
   return true;
 }
 
@@ -335,6 +365,9 @@ bool MixerApi::apply(const Json& snap, std::string& error) {
   auto note = [&](const std::string& e) {
     if (first_error.empty()) first_error = e;
   };
+  // El tempo va primero: cada plugin vinculado se ajusta al cargar su slot. Una escena sin
+  // tempo guardado conserva el actual.
+  if (const double bpm = snap.get("tempo").get("bpm").as_number(); bpm >= kMinBpm && bpm <= kMaxBpm) set_tempo(bpm);
   for (size_t i = 0; i < strips.size() && i < cur.size(); ++i) {
     std::string e;
     if (!apply_strip(int(i), strips[i], cur[i], e)) note(e);
@@ -449,6 +482,70 @@ Json MixerApi::apply_key_all() {
   return res;
 }
 
+void MixerApi::set_tempo(double bpm) {
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    bpm_ = bpm;
+    tempo_set_ = true;
+  }
+  mixer_.set_tempo(bpm);
+  sync_all();
+}
+
+void MixerApi::sync_slot(int strip, int slot) {
+  const auto p = mixer_.processor(strip, slot);
+  const auto info = mixer_.info();
+  if (!p || size_t(strip) >= info.size()) return;
+  const auto& taps = info[size_t(strip)].slots[size_t(slot)].taps;
+  if (taps.empty()) return;
+  for (const auto& pi : p->params()) {
+    const auto it = taps.find(pi.id);
+    const Division* d = it == taps.end() ? nullptr : find_division(it->second);
+    if (!d) continue;
+    std::string e;
+    if (const auto m = match_time(*p, pi, division_ms(*d, bpm_))) mixer_.set_param(strip, slot, pi.id, m->value, e);
+  }
+}
+
+void MixerApi::sync_all() {
+  for (int s = 0; s < mixer_.strip_count(); ++s)
+    for (int j = 0; j < mixer::kSlots; ++j) sync_slot(s, j);
+}
+
+// Los delays y predelays de los plugins cargados (y cualquier otro parámetro ya vinculado).
+Json MixerApi::taps_json() const {
+  Json arr = Json::array();
+  const auto info = mixer_.info();
+  for (size_t s = 0; s < info.size(); ++s) {
+    for (int j = 0; j < mixer::kSlots; ++j) {  // ni afinación ni de-feedback
+      const auto& sl = info[s].slots[size_t(j)];
+      const auto p = sl.used ? mixer_.processor(int(s), j) : nullptr;
+      if (!p) continue;
+      for (const auto& pi : p->params()) {
+        const auto it = sl.taps.find(pi.id);
+        // Primero por el nombre, que es gratis; recién después se le preguntan valores al plugin.
+        const auto kind = kind_by_name(*p, pi);
+        if (it == sl.taps.end() && (kind == TimeKind::Time || time_kind(*p, pi) == TimeKind::None)) continue;
+        Json o = Json::object();
+        o["strip"] = int(s);
+        o["slot"] = j;
+        o["plugin"] = sl.name;
+        o["id"] = pi.id;
+        o["name"] = pi.name;
+        o["kind"] = kind == TimeKind::Delay ? "delay" : kind == TimeKind::PreDelay ? "predelay" : "time";
+        o["div"] = it == sl.taps.end() ? "" : it->second;
+        if (const auto ms = value_ms(*p, pi, p->get_param(pi.id))) o["ms"] = std::round(*ms * 10) / 10;
+        if (const Division* d = it == sl.taps.end() ? nullptr : find_division(it->second)) {
+          const auto m = match_time(*p, pi, division_ms(*d, bpm_));
+          o["factor"] = m ? m->factor : 0.0;  // 0 = no se puede con este parámetro
+        }
+        arr.push_back(o);
+      }
+    }
+  }
+  return arr;
+}
+
 bool MixerApi::load_file(std::string& error) {
   if (defaults_.is_null()) defaults_ = snapshot();
   if (state_file_.empty()) return true;
@@ -476,6 +573,10 @@ bool MixerApi::apply_file_json(const Json& j, std::string& error) {
     show_dirty_ = j.get("show_dirty").as_bool();
   }
   if (!j.get("current").has("key")) key_set_ = false;
+  if (!j.get("current").has("tempo")) {
+    set_tempo(kDefaultBpm);
+    tempo_set_ = false;
+  }
   return apply(j.get("current"), error);
 }
 
@@ -647,6 +748,8 @@ void MixerApi::new_show() {
   std::string e;
   key_set_ = false;
   key_results_ = Json::array();
+  set_tempo(kDefaultBpm);
+  tempo_set_ = false;
   if (!defaults_.is_null()) apply(defaults_, e);
   const auto info = mixer_.info();
   for (size_t i = 0; i < info.size(); ++i) {
@@ -706,6 +809,38 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     Json j = Json::object();
     j["type"] = "key_result";
     j["results"] = res;
+    return j.dump();
+  } else if (cmd == "tempo.set") {
+    const double bpm = m.get("bpm").as_number();
+    if (!(bpm >= kMinBpm && bpm <= kMaxBpm)) return error_msg("tempo inválido (de 20 a 400 BPM)");
+    set_tempo(std::round(bpm * 10) / 10);
+    // Con TAP llegan varios seguidos: el archivo se guarda en flush_save().
+    std::lock_guard<std::mutex> lk(mutex_);
+    save_pending_ = true;
+    show_dirty_ = true;
+    changed = true;
+    return "";
+  } else if (cmd == "tap.link") {
+    const std::string div = m.get("div").as_string();
+    const uint32_t id = uint32_t(m.get("id").as_number());
+    if (!div.empty()) {
+      if (slot >= mixer::kSlots) return error_msg("ese slot no se vincula al tempo");
+      if (!find_division(div)) return error_msg("figura inválida: " + div);
+      const auto p = mixer_.processor(strip, slot);
+      if (!p) return error_msg("el slot está vacío");
+      bool time = false;
+      for (const auto& pi : p->params()) time = time || (pi.id == id && time_kind(*p, pi) != TimeKind::None);
+      if (!time) return error_msg("ese parámetro no es un tiempo en ms o segundos");
+    }
+    ok = mixer_.set_tap(strip, slot, id, div, err);
+    if (ok) {
+      tempo_set_ = true;
+      sync_slot(strip, slot);
+    }
+  } else if (cmd == "tap.list") {
+    Json j = Json::object();
+    j["type"] = "taps";
+    j["items"] = taps_json();
     return j.dump();
   } else if (cmd == "slot.remove") {
     ok = mixer_.remove(strip, slot, err);
@@ -797,6 +932,17 @@ std::string MixerApi::handle(const std::string& text, bool& changed) {
     }
     j["params"] = arr;
     const auto info = mixer_.info();
+    if (const auto p = mixer_.processor(strip, slot); p && slot < mixer::kSlots) {
+      // Los tiempos se pueden vincular al tempo general.
+      Json taps = Json::object();
+      for (const auto& pi : ps) {
+        if (time_kind(*p, pi) == TimeKind::None) continue;
+        const auto& t = info[size_t(strip)].slots[size_t(slot)].taps;
+        const auto it = t.find(pi.id);
+        taps[std::to_string(pi.id)] = it == t.end() ? "" : it->second;
+      }
+      j["taps"] = taps;
+    }
     if (strip >= 0 && size_t(strip) < info.size()) j["name"] = info[size_t(strip)].slots[size_t(slot)].name;
     return j.dump();
   } else if (cmd == "slot.editor") {

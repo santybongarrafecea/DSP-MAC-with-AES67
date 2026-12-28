@@ -29,6 +29,13 @@
 //   key.set       {letter:"C".."B", acc:""|"#"|"b", scale:"major"|"minor"|"chromatic"|...}
 //                 tonalidad global: se aplica a los plugins del slot de pitch (slot 8) de todos
 //                 los canales -> {"type":"key_result", results:[{strip, plugin, ok, detail}]}
+//   tempo.set     {bpm}       tempo general (TAP): mueve los parámetros vinculados y es el tempo
+//                             que ven los plugins sincronizados con el host
+//   tap.link      {strip, slot, id, div}   vincula un parámetro de tiempo a una figura del tempo
+//                             ("1/4", "1/8D"...; la lista está en el estado); div "" lo desvincula
+//   tap.list                                  -> {"type":"taps", items:[{strip, slot, plugin, id, name,
+//                                                 kind:"delay"|"predelay"|"time", div, ms, factor}]}
+//                             delays y predelays de los plugins cargados, y todo lo vinculado
 // Servidor -> clientes:
 //   {"type":"state", ...}   estado completo, al conectar y después de cada cambio
 //   {"type":"meters", ...}  ~20 veces por segundo
@@ -42,6 +49,7 @@
 #include <string>
 #include <vector>
 
+#include "control/tempo_sync.hpp"
 #include "mixer/mixer.hpp"
 #include "util/json.hpp"
 
@@ -101,6 +109,10 @@ class MixerApi {
   util::Json param_choices(int strip, int slot, const host::ParamInfo& p) const;
   util::Json apply_key_to(int strip);  // {strip, plugin, ok, detail}; null si no hay plugin
   util::Json apply_key_all();
+  void set_tempo(double bpm);
+  void sync_slot(int strip, int slot);  // pone los parámetros vinculados según el tempo
+  void sync_all();
+  util::Json taps_json() const;
   util::Json file_json() const;                      // estado + escenas, como se guarda
   bool apply_file_json(const util::Json& j, std::string& error);
   std::string show_path(const std::string& name, std::string& error) const;
@@ -126,6 +138,8 @@ class MixerApi {
   int current_scene_ = -1;
   bool key_set_ = false;
   std::string key_letter_ = "C", key_acc_, key_scale_ = "major";
+  bool tempo_set_ = false;  // hay un tempo elegido (va en escenas y shows)
+  double bpm_ = kDefaultBpm;
   util::Json key_results_ = util::Json::array();
   mutable std::mutex mutex_;  // comandos de a uno
   double cpu_last_ = 0;

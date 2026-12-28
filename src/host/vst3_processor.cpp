@@ -277,10 +277,11 @@ class Vst3Impl : public Processor {
 
     context_.state = ProcessContext::kPlaying;
     context_.sampleRate = sample_rate;
-    context_.tempo = 120;
+    context_.tempo = tempo_.load();
     context_.timeSigNumerator = 4;
     context_.timeSigDenominator = 4;
-    context_.state |= ProcessContext::kTempoValid | ProcessContext::kTimeSigValid;
+    context_.state |= ProcessContext::kTempoValid | ProcessContext::kTimeSigValid |
+                      ProcessContext::kProjectTimeMusicValid;
 
     data_.processMode = kRealtime;
     data_.symbolicSampleSize = kSample32;
@@ -324,9 +325,11 @@ class Vst3Impl : public Processor {
         std::copy(src, src + frames, b.channelBuffers32[c]);
       }
     }
+    context_.tempo = tempo_.load(std::memory_order_relaxed);
     data_.numSamples = int32(frames);
     proc_->process(data_);
     context_.projectTimeSamples += frames;
+    context_.projectTimeMusic += frames * context_.tempo / (60.0 * context_.sampleRate);
 
     auto& ob = out_buses_[0];
     for (int c = 0; c < channels; ++c) {
@@ -344,6 +347,8 @@ class Vst3Impl : public Processor {
       }
     }
   }
+
+  void set_tempo(double bpm) override { tempo_ = bpm; }
 
   uint32_t latency_samples() const override { return proc_ ? proc_->getLatencySamples() : 0; }
 
@@ -410,6 +415,7 @@ class Vst3Impl : public Processor {
   std::vector<std::vector<float*>> in_ptrs_, out_ptrs_;
   ParameterChanges changes_;
   ProcessContext context_{};
+  std::atomic<double> tempo_{120};
   ProcessData data_{};
   ParamQueue pq_;
   ComponentHandler handler_{pq_};
