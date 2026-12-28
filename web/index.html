@@ -75,7 +75,7 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 .tapsel { height: 34px; width: 100%; min-width: 0; border: 1px solid var(--line); background: var(--btn); font-size: 12px; }
 .tapsel.on { background: var(--accent); font-weight: 600; }
 .params .row .tapsel { grid-column: 1 / -1; height: 30px; font-size: 11px; }
-/* De-feedback: un botón al final de la cadena. Apagado se ve como un botón más; activo, en naranja. */
+/* De-feedback: un botón al principio de la cadena. Apagado se ve como un botón más; activo, en naranja. */
 .fb { display: flex; height: 100%; min-height: 34px; }
 .fb .fbon { flex: 1 1 auto; min-width: 0; padding: 2px 4px; border: 1px solid var(--dark); background: var(--btn); font-size: 11px; font-weight: 700; line-height: 13px; overflow-wrap: anywhere; }
 .fb .fbon.on { background: var(--accent); }
@@ -339,7 +339,7 @@ const ROWS = ['pitch', 'input', 'inmeter', 'bypass'];
 function rowsFor(slots) {
   const r = ROWS.filter((x) => x !== 'pitch' || (state && state.pitch_slot !== undefined));
   for (let j = 0; j < slots; j++) r.push('slot' + j);
-  if (state && state.feedback_slot !== undefined) r.push('feedback');
+  if (state && state.feedback_slot !== undefined) r.unshift('feedback');
   return r.concat(['outmeter', 'output', 'mute', 'name', 'bottom']);
 }
 

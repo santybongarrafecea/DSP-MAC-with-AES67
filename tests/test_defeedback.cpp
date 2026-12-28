@@ -1,4 +1,4 @@
-// De-feedback propio y su slot al final de la cadena: latencia exacta con cualquier tamaño de
+// De-feedback propio y su slot al principio de la cadena: latencia exacta con cualquier tamaño de
 // bloque, paso sin clicks entre activo e inactivo, errores claros y protocolo.
 #include <cmath>
 #include <cstdint>
@@ -150,7 +150,7 @@ void test_slot() {
   CHECK(std::fabs(run(m, 60, pos, last).peak - 0.5f) < 0.01f);
   CHECK(api.handle(R"({"cmd":"strip.set","strip":0,"bypass":false})", changed).empty());
 
-  // En estéreo se recarga con dos canales.
+  // También con el canal en estéreo.
   CHECK(api.handle(R"({"cmd":"strip.set","strip":0,"stereo":true})", changed).empty());
   CHECK(run(m, 60, pos, last).peak < 1e-3f);
 
@@ -170,10 +170,51 @@ void test_slot() {
             .find("no-existe.bin") != std::string::npos);
   CHECK(!m.info()[1].slots[size_t(fb)].used);
 }
+
+// Suma una constante, o calla todo: el resultado depende del orden en que se procesan.
+class Mark : public host::Processor {
+ public:
+  explicit Mark(float add) : add_(add) {}
+  std::string name() const override { return "mark"; }
+  bool prepare(double, uint32_t, int channels, std::string&) override {
+    prepared = channels;
+    return true;
+  }
+  void process(float* const* io, int ch, uint32_t n) override {
+    for (int c = 0; c < ch; ++c)
+      for (uint32_t i = 0; i < n; ++i) io[c][i] = add_ > 0 ? io[c][i] + add_ : 0.0f;
+  }
+  int prepared = 0;
+
+ private:
+  float add_;
+};
+
+// El de-feedback va primero: lo que agregan la afinación y los plugins pasa entero.
+void test_order() {
+  mixer::Mixer m(2, 1, 48000, 64);
+  m.set_catalog({{"x:tune", "Tune", "", {}, {}}, {"x:add", "Add", "", {}, {}}, {"x:zero", "Zero", "", {}, {}}});
+  m.set_factory([](const mixer::CatalogEntry& e, int, std::string&) -> std::unique_ptr<host::Processor> {
+    return std::make_unique<Mark>(e.id == "x:zero" ? 0.0f : e.id == "x:tune" ? 0.25f : 0.5f);
+  });
+  std::string err;
+  CHECK(m.insert(0, mixer::kFeedbackSlot, "x:zero", err));
+  CHECK(m.insert(0, mixer::kPitchSlot, "x:tune", err));
+  CHECK(m.insert(0, 0, "x:add", err));
+  int pos = 0;
+  float last = 0;
+  CHECK(std::fabs(run(m, 60, pos, last).peak - 0.75f) < 1e-3f);
+  // Con el canal en estéreo sigue siendo mono: está antes de abrir a L/R.
+  CHECK(m.set_stereo_from(0, 0, err));
+  const auto p = std::dynamic_pointer_cast<Mark>(m.processor(0, mixer::kFeedbackSlot));
+  CHECK(p && p->prepared == 1);
+  CHECK(std::fabs(run(m, 60, pos, last).peak - 0.75f) < 1e-3f);
+}
 }  // namespace
 
 int main() {
   test_processor();
+  test_order();
   test_slot();
   std::remove(kModel);
   CHECK(mixer::is_feedback_plugin({"au:Waves: X-FDBK", "X-FDBK", "Waves", {}, "AU"}));

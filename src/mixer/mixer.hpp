@@ -25,8 +25,8 @@
 namespace dspaes::mixer {
 
 constexpr int kSlots = 8;        // slots comunes (0..7)
-constexpr int kPitchSlot = 8;    // slot de afinación (Auto-Tune, etc.): se procesa primero
-constexpr int kFeedbackSlot = 9; // slot de de-feedback: se procesa último, con su botón propio
+constexpr int kPitchSlot = 8;    // slot de afinación (Auto-Tune, etc.): antes que los slots comunes
+constexpr int kFeedbackSlot = 9; // slot de de-feedback: se procesa primero, con su botón propio
 constexpr int kAllSlots = 10;
 constexpr int kGroups = 3;  // grupos de delay 1..3 (0 = sin grupo)
 

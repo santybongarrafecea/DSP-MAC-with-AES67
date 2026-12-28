@@ -263,8 +263,9 @@ En modo demo están "Demo Delay" y "Demo Hall" para probarlo.
 
 ## De-feedback
 
-Al final de la cadena de cada canal, después de los 8 slots, el botón **DE-FEEDBACK** activa y
-desactiva el supresor de acople. No tiene parámetros. La primera vez carga el propio, una red
+Arriba de todo en cada canal, el botón **DE-FEEDBACK** activa y desactiva el supresor de acople. Se
+procesa primero, antes de la afinación y de los 8 slots: así recibe el micrófono sin comprimir y no
+recorta las colas de reverbs y delays. No tiene parámetros. La primera vez carga el propio, una red
 neuronal que aísla la voz; con la flecha se elige otro plugin para ese lugar o se quita.
 
 - Desactivado sigue corriendo, para que al activarlo actúe enseguida y sin clicks: usa DSP y suma
