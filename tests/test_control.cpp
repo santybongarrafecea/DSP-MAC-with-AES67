@@ -14,6 +14,7 @@
 #include "check.hpp"
 #include "control/mixer_api.hpp"
 #include "control/key_sync.hpp"
+#include "control/tempo_sync.hpp"
 #include "control/ws_server.hpp"
 #include "mixer/mixer.hpp"
 #include "util/json.hpp"
@@ -114,10 +115,50 @@ class StepProc : public host::Processor {
   }
 };
 
+// Reverb al estilo VST3: valores 0..1, tiempos solo en el texto (redondeado a ms) y curva no
+// lineal. También guarda el tempo que le pasa el host.
+class FakeVerb : public host::Processor {
+ public:
+  std::string name() const override { return "Verb"; }
+  bool prepare(double, uint32_t, int, std::string&) override { return true; }
+  void process(float* const*, int, uint32_t) override {}
+  std::vector<host::ParamInfo> params() const override {
+    return {{0, "Pre-Delay", 0, 1, 0, ""}, {1, "Time", 0, 1, 0, ""}, {2, "Delay Mix", 0, 1, 0, ""}};
+  }
+  bool set_param(uint32_t id, float v) override { return id < 3 ? (v_[id] = v, true) : false; }
+  float get_param(uint32_t id) const override { return id < 3 ? v_[id] : 0; }
+  std::string param_text(uint32_t id, float v) const override {
+    if (id == 0) return v == 0 ? "Off" : std::to_string(std::lround(v * v * 200)) + " ms";
+    if (id == 1) return std::to_string(v * 8) + " s";
+    return std::to_string(std::lround(v * 100));
+  }
+  void set_tempo(double bpm) override { tempo = bpm; }
+  double tempo = 0;
+
+ private:
+  float v_[3] = {0.5f, 0.5f, 0.5f};
+};
+
+// Delay al estilo AU: el valor es el tiempo, en segundos.
+class FakeDelay : public host::Processor {
+ public:
+  std::string name() const override { return "Echo"; }
+  bool prepare(double, uint32_t, int, std::string&) override { return true; }
+  void process(float* const*, int, uint32_t) override {}
+  std::vector<host::ParamInfo> params() const override { return {{5, "Time", 0.01f, 1, 0.3f, "s"}, {6, "Feedback", 0, 100, 0, "%"}}; }
+  bool set_param(uint32_t id, float v) override { return id == 5 ? (v_ = v, true) : id == 6; }
+  float get_param(uint32_t id) const override { return id == 5 ? v_ : 0; }
+
+ private:
+  float v_ = 0.3f;
+};
+
 void setup(mixer::Mixer& m) {
   m.set_catalog({{"x:tune", "Fake Tune", "Test", {}},
                  {"x:state", "State", "Test", {}},
                  {"x:steps", "Steps", "Test", {}},
+                 {"x:verb", "Verb", "Test", {}},
+                 {"x:delay", "Echo", "Test", {}},
                  {"x:double", "Double", "Test", {}},
                  {"x:lat10", "Lat 10", "Test", {}},
                  {"x:lat30", "Lat 30", "Test", {}},
@@ -127,6 +168,8 @@ void setup(mixer::Mixer& m) {
     if (e.id == "x:double") return std::make_unique<FakeProc>(2.0f, 0);
     if (e.id == "x:tune") return std::make_unique<FakeTune>();
     if (e.id == "x:state") return std::make_unique<StateProc>();
+    if (e.id == "x:verb") return std::make_unique<FakeVerb>();
+    if (e.id == "x:delay") return std::make_unique<FakeDelay>();
     if (e.id == "x:steps") return std::make_unique<StepProc>();
     if (e.id == "x:lat10") return std::make_unique<FakeProc>(1.0f, 10);
     if (e.id == "x:lat30") return std::make_unique<FakeProc>(1.0f, 30);
@@ -660,6 +703,92 @@ void test_key() {
   CHECK(!inf[0].slots[8].bypass && !inf[2].slots[8].bypass && !inf[3].slots[8].bypass);
 }
 
+void test_tempo() {
+  // Textos de tiempo.
+  CHECK(control::parse_ms("250 ms", "") == 250.0);
+  CHECK(control::parse_ms("1.5s", "") == 1500.0);
+  CHECK(control::parse_ms("0,25 sec", "") == 250.0);
+  CHECK(control::parse_ms("40", "ms") == 40.0);
+  CHECK(control::parse_ms("40", "", true) == 40.0);
+  for (const char* t : {"Off", "", "50 %", "1/4", "120 BPM", "40", "-6 dB", "48 samples"}) CHECK(!control::parse_ms(t, ""));
+
+  mixer::Mixer m(4, 4, 48000, 48);
+  setup(m);
+  control::MixerApi api(m);
+  bool changed = false;
+  std::string err;
+  auto list = [&] {
+    Json j;
+    CHECK(Json::parse(api.handle(R"({"cmd":"tap.list"})", changed), j, err));
+    return j.get("items");
+  };
+  auto delay_ms = [&](int s, int j) { return m.processor(s, j)->get_param(5) * 1000.0; };
+  auto pre_ms = [&](int s, int j) { const double v = m.processor(s, j)->get_param(0); return v * v * 200; };
+
+  CHECK(api.handle(R"({"cmd":"slot.insert","strip":0,"slot":0,"plugin":"x:delay"})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"slot.insert","strip":1,"slot":2,"plugin":"x:verb"})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"slot.insert","strip":1,"slot":3,"plugin":"x:steps"})", changed).empty());
+  // Se ofrecen el delay y el predelay; no la cola de la reverb, ni el mix, ni el feedback.
+  auto items = list();
+  CHECK(items.size() == 2);
+  const auto& first = items.items()[0];
+  CHECK(first.get("id").as_int() == 5 && first.get("kind").as_string() == "delay" && first.get("ms").as_number() == 300);
+  CHECK(items[1].get("id").as_int() == 0 && items[1].get("kind").as_string() == "predelay" && items[1].get("div").as_string().empty());
+
+  // Sin vincular, el tempo no toca nada.
+  CHECK(api.handle(R"({"cmd":"tempo.set","bpm":100})", changed).empty() && changed);
+  CHECK(std::fabs(delay_ms(0, 0) - 300) < 0.01);
+  CHECK(std::dynamic_pointer_cast<FakeVerb>(m.processor(1, 2))->tempo == 100);
+
+  // Al vincular toma el tiempo enseguida, y después sigue al tempo.
+  CHECK(api.handle(R"({"cmd":"tap.link","strip":0,"slot":0,"id":5,"div":"1/8D"})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"tap.link","strip":1,"slot":2,"id":0,"div":"1/64"})", changed).empty());
+  CHECK(std::fabs(delay_ms(0, 0) - 450) < 0.01);
+  CHECK(std::fabs(pre_ms(1, 2) - 37.5) < 0.6);
+  CHECK(api.handle(R"({"cmd":"tempo.set","bpm":126})", changed).empty());
+  CHECK(std::fabs(delay_ms(0, 0) - 357.143) < 0.01);
+  CHECK(std::fabs(pre_ms(1, 2) - 29.762) < 0.6);
+  // No entra en el rango (máximo 1 s): a la mitad, y se informa.
+  CHECK(api.handle(R"({"cmd":"tap.link","strip":0,"slot":0,"id":5,"div":"1/1"})", changed).empty());
+  CHECK(std::fabs(delay_ms(0, 0) - 952.381) < 0.01);
+  CHECK(list().items()[0].get("factor").as_number() == 0.5);
+  CHECK(api.handle(R"({"cmd":"tap.link","strip":0,"slot":0,"id":5,"div":"1/4"})", changed).empty());
+
+  // Errores.
+  CHECK(api.handle(R"({"cmd":"tempo.set","bpm":5})", changed).find("tempo inválido") != std::string::npos);
+  CHECK(api.handle(R"({"cmd":"tap.link","strip":0,"slot":0,"id":6,"div":"1/4"})", changed).find("no es un tiempo") != std::string::npos);
+  CHECK(api.handle(R"({"cmd":"tap.link","strip":0,"slot":0,"id":5,"div":"1/5"})", changed).find("figura") != std::string::npos);
+  CHECK(api.handle(R"({"cmd":"tap.link","strip":3,"slot":0,"id":5,"div":"1/4"})", changed).find("vacío") != std::string::npos);
+
+  // El vínculo viaja con el plugin: al moverlo, al copiarlo y al pasar el canal a estéreo.
+  CHECK(api.handle(R"({"cmd":"slot.move","strip":0,"from":0,"to":3})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"slot.copy","strip":0,"slot":3,"to_strip":2,"to_slot":1})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"strip.set","strip":0,"stereo":true})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"strip.set","strip":1,"stereo":true})", changed).empty());
+  CHECK(std::dynamic_pointer_cast<FakeVerb>(m.processor(1, 2))->tempo == 126);
+  CHECK(api.handle(R"({"cmd":"tempo.set","bpm":80})", changed).empty());
+  CHECK(std::fabs(delay_ms(0, 3) - 750) < 0.01 && std::fabs(delay_ms(2, 1) - 750) < 0.01);
+
+  // Cada escena recuerda su tempo y sus vínculos.
+  CHECK(api.handle(R"({"cmd":"scene.save","index":0})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"tap.link","strip":2,"slot":1,"id":5,"div":""})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"tempo.set","bpm":120})", changed).empty());
+  CHECK(std::fabs(delay_ms(0, 3) - 500) < 0.01 && std::fabs(delay_ms(2, 1) - 750) < 0.01);
+  CHECK(api.handle(R"({"cmd":"scene.save","index":1})", changed).empty());
+  CHECK(api.handle(R"({"cmd":"scene.recall","index":0})", changed).empty());
+  CHECK(std::fabs(delay_ms(0, 3) - 750) < 0.01 && m.info()[2].slots[1].taps.size() == 1);
+  CHECK(api.handle(R"({"cmd":"scene.recall","index":1})", changed).empty());
+  CHECK(std::fabs(delay_ms(0, 3) - 500) < 0.01 && m.info()[2].slots[1].taps.empty());
+
+  // Cambiar el plugin del slot borra el vínculo. Nuevo: tempo por defecto.
+  CHECK(api.handle(R"({"cmd":"slot.insert","strip":0,"slot":3,"plugin":"x:delay"})", changed).empty());
+  CHECK(m.info()[0].slots[3].taps.empty());
+  CHECK(api.handle(R"({"cmd":"show.new"})", changed).empty());
+  Json st;
+  CHECK(Json::parse(api.state_message(), st, err));
+  CHECK(st.get("tempo").get("bpm").as_number() == 120 && !st.get("tempo").get("set").as_bool());
+}
+
 void test_steps() {
   mixer::Mixer m(2, 2, 48000, 48);
   setup(m);
@@ -817,6 +946,7 @@ int main() {
   test_shows();
   test_copy();
   test_steps();
+  test_tempo();
   test_server();
   TEST_MAIN_END();
 }

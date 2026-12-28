@@ -124,6 +124,13 @@ bool AuProcessor::prepare_io(double sample_rate, uint32_t max_frames, int in_ch,
     error = "\"" + name_ + "\": no pude conectar la entrada, error " + std::to_string(st);
     return false;
   }
+  // Tempo para los plugins con modo "Host" o "Sync". Si el plugin no lo usa, no pasa nada.
+  HostCallbackInfo host{};
+  host.hostUserData = this;
+  host.beatAndTempoProc = &AuProcessor::beat_callback;
+  host.musicalTimeLocationProc = &AuProcessor::time_callback;
+  host.transportStateProc = &AuProcessor::transport_callback;
+  AudioUnitSetProperty(au_, kAudioUnitProperty_HostCallbacks, kAudioUnitScope_Global, 0, &host, sizeof host);
   st = AudioUnitInitialize(au_);
   if (st != noErr) {
     error = "\"" + name_ + "\": no se pudo inicializar, error " + std::to_string(st) +
@@ -155,6 +162,38 @@ OSStatus AuProcessor::input_callback(void* ref, AudioUnitRenderActionFlags*, con
   return noErr;
 }
 
+OSStatus AuProcessor::beat_callback(void* ref, Float64* beat, Float64* tempo) {
+  const auto* self = static_cast<AuProcessor*>(ref);
+  if (beat) *beat = self->beat_.load(std::memory_order_relaxed);
+  if (tempo) *tempo = self->tempo_.load(std::memory_order_relaxed);
+  return noErr;
+}
+
+OSStatus AuProcessor::time_callback(void* ref, UInt32* to_next_beat, Float32* numerator, UInt32* denominator,
+                                    Float64* measure_beat) {
+  const auto* self = static_cast<AuProcessor*>(ref);
+  const double beat = self->beat_.load(std::memory_order_relaxed);
+  if (to_next_beat) {
+    *to_next_beat = UInt32((std::ceil(beat) - beat) * 60.0 / self->tempo_.load(std::memory_order_relaxed) * self->rate_);
+  }
+  if (numerator) *numerator = 4;
+  if (denominator) *denominator = 4;
+  if (measure_beat) *measure_beat = std::floor(beat / 4) * 4;
+  return noErr;
+}
+
+OSStatus AuProcessor::transport_callback(void* ref, Boolean* playing, Boolean* changed, Float64* sample,
+                                         Boolean* cycling, Float64* cycle_start, Float64* cycle_end) {
+  const auto* self = static_cast<AuProcessor*>(ref);
+  if (playing) *playing = true;
+  if (changed) *changed = false;
+  if (sample) *sample = self->sample_time_.load(std::memory_order_relaxed);
+  if (cycling) *cycling = false;
+  if (cycle_start) *cycle_start = 0;
+  if (cycle_end) *cycle_end = 0;
+  return noErr;
+}
+
 void AuProcessor::process(float* const* io, int channels, uint32_t frames) {
   if (!initialized_) return;
   const int n = std::min(channels, channels_);
@@ -170,11 +209,14 @@ void AuProcessor::process(float* const* io, int channels, uint32_t frames) {
     abl->mBuffers[c].mData = out_[size_t(c)].data();
   }
   AudioTimeStamp ts{};
-  ts.mSampleTime = sample_time_;
+  ts.mSampleTime = sample_time_.load(std::memory_order_relaxed);
   ts.mFlags = kAudioTimeStampSampleTimeValid;
   AudioUnitRenderActionFlags flags = 0;
   const OSStatus st = AudioUnitRender(au_, &flags, &ts, 0, frames, abl);
-  sample_time_ += frames;
+  // Solo escribe el hilo de audio; los callbacks de arriba pueden venir de otro.
+  sample_time_.store(sample_time_.load(std::memory_order_relaxed) + frames, std::memory_order_relaxed);
+  beat_.store(beat_.load(std::memory_order_relaxed) + frames * tempo_.load(std::memory_order_relaxed) / (60.0 * rate_),
+              std::memory_order_relaxed);
   if (st != noErr) return;  // si falla, el audio pasa sin procesar
   for (int c = 0; c < n; ++c) {
     // El plugin puede devolver sus propios buffers en lugar de los nuestros.

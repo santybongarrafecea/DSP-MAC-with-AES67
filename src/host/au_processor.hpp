@@ -5,6 +5,7 @@
 
 #include <AudioToolbox/AudioToolbox.h>
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -40,6 +41,7 @@ class AuProcessor : public Processor {
   std::string param_text(uint32_t id, float value) const override;
   bool get_state(std::string& blob) const override;
   bool set_state(const std::string& blob) override;
+  void set_tempo(double bpm) override { tempo_ = bpm; }
   NativeKind native_kind() const override { return NativeKind::AudioUnit; }
   void* native_handle() const override { return au_; }
 
@@ -49,13 +51,21 @@ class AuProcessor : public Processor {
                                  const AudioTimeStamp* ts, UInt32 bus, UInt32 frames,
                                  AudioBufferList* io);
 
+  // Lo que el plugin le pregunta al host: tempo, compás y transporte (siempre en marcha).
+  static OSStatus beat_callback(void* ref, Float64* beat, Float64* tempo);
+  static OSStatus time_callback(void* ref, UInt32* to_next_beat, Float32* numerator, UInt32* denominator,
+                                Float64* measure_beat);
+  static OSStatus transport_callback(void* ref, Boolean* playing, Boolean* changed, Float64* sample,
+                                     Boolean* cycling, Float64* cycle_start, Float64* cycle_end);
+
   AudioComponentInstance au_ = nullptr;
   std::string name_;
   bool initialized_ = false;
   int channels_ = 0;  // salidas
   int in_ch_ = 0;     // entradas
   double rate_ = 48000;
-  Float64 sample_time_ = 0;
+  std::atomic<double> sample_time_{0};
+  std::atomic<double> tempo_{120}, beat_{0};
   std::vector<std::vector<float>> in_, out_;
   std::vector<uint8_t> abl_storage_;
   uint32_t current_frames_ = 0;

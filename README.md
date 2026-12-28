@@ -245,6 +245,22 @@ escala ("Scale") y el valor cuyo texto coincide ("C#", "Db", "Minor"...). Abajo 
 cuáles funcionó. La tonalidad se guarda en las escenas (cada canción puede tener la suya) y un
 afinador nuevo la toma al cargarse. En modo demo hay un "Demo Tune" para probarlo.
 
+### TAP: tempo general para los delays y predelays
+
+En la barra de arriba, **TAP** marca el tempo del proyecto (también en el teléfono, en todas las
+páginas). Al lado, los BPM abren la lista de los delay time y predelay de los plugins cargados: en
+cada uno se elige la figura que sigue (1/4, 1/8 con puntillo, 1/64...) o "Sin vincular". Ahí también
+se escribe el tempo a mano, o se lo lleva a la mitad o al doble.
+
+- Nada se vincula solo: un plugin nuevo conserva sus tiempos hasta que se le elige una figura.
+- Los parámetros se reconocen por el nombre ("Delay", "Pre-Delay", "Time" en un delay) y porque
+  muestran ms o segundos. Cualquier otro tiempo se puede vincular desde el panel de parámetros.
+- Si la figura no entra en el rango del plugin, se usa la mitad (o el doble) y la lista lo avisa.
+- Los plugins con sincronización propia (modo "Host" o "Sync") también reciben este tempo.
+- El tempo y los vínculos se guardan en las escenas y en el show: cada canción puede tener los suyos.
+
+En modo demo están "Demo Delay" y "Demo Hall" para probarlo.
+
 ## De-feedback
 
 Al final de la cadena de cada canal, después de los 8 slots, el botón **DE-FEEDBACK** activa y

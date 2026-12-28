@@ -26,6 +26,7 @@ add_library(aes67_ptp
   src/control/ws_server.cpp
   src/control/mixer_api.cpp
   src/control/key_sync.cpp
+  src/control/tempo_sync.cpp
   src/mixer/catalog.cpp
   src/mixer/mixer.cpp
   src/host/plugin_scanner.cpp

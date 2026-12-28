@@ -29,6 +29,73 @@ const Spec kSpecs[] = {
     {"demo:limiter", "Demo Limitador con Anticipación", 25, 48},
 };
 
+// Delay y reverb simulados para probar el TAP general. El delay suena de verdad (eco con
+// realimentación); la reverb solo publica sus parámetros. Uno da el tiempo en ms y el otro como
+// un VST3: valor de 0 a 1 y texto.
+class DemoDelay : public host::Processor {
+ public:
+  std::string name() const override { return "Demo Delay"; }
+  bool prepare(double rate, uint32_t, int ch, std::string&) override {
+    rate_ = rate;
+    buf_.assign(size_t(ch), std::vector<float>(size_t(rate * 2) + 1, 0.0f));
+    return true;
+  }
+  void process(float* const* io, int ch, uint32_t n) override {
+    const size_t size = buf_.empty() ? 0 : buf_[0].size();
+    if (!size) return;
+    const size_t d = std::min(size - 1, size_t(std::max(1.0, vals_[0].load() * rate_ / 1000.0)));
+    const float fb = vals_[1].load() / 100.0f, mix = vals_[2].load() / 100.0f;
+    for (uint32_t i = 0; i < n; ++i) {
+      for (int c = 0; c < std::min(ch, int(buf_.size())); ++c) {
+        auto& b = buf_[size_t(c)];
+        const float echo = b[(pos_ + size - d) % size];
+        b[pos_] = io[c][i] + echo * fb;
+        io[c][i] += echo * mix;
+      }
+      pos_ = (pos_ + 1) % size;
+    }
+  }
+  std::vector<host::ParamInfo> params() const override {
+    return {{0, "Delay Time", 1, 2000, 350, "ms"}, {1, "Feedback", 0, 95, 30, "%"}, {2, "Mix", 0, 100, 30, "%"}};
+  }
+  bool set_param(uint32_t id, float v) override {
+    if (id >= vals_.size()) return false;
+    vals_[id] = v;
+    return true;
+  }
+  float get_param(uint32_t id) const override { return id < vals_.size() ? vals_[id].load() : 0.0f; }
+
+ private:
+  double rate_ = 48000;
+  std::vector<std::vector<float>> buf_;
+  size_t pos_ = 0;
+  std::array<std::atomic<float>, 3> vals_{{{350.0f}, {30.0f}, {30.0f}}};
+};
+class DemoHall : public host::Processor {
+ public:
+  std::string name() const override { return "Demo Hall"; }
+  bool prepare(double, uint32_t, int, std::string&) override { return true; }
+  void process(float* const*, int, uint32_t) override {}
+  std::vector<host::ParamInfo> params() const override {
+    return {{0, "PreDelay", 0, 1, 0.3f, ""}, {1, "Reverb Time", 0, 1, 0.5f, ""}, {2, "Mix", 0, 1, 0.3f, ""}};
+  }
+  bool set_param(uint32_t id, float v) override {
+    if (id >= vals_.size()) return false;
+    vals_[id] = v;
+    return true;
+  }
+  float get_param(uint32_t id) const override { return id < vals_.size() ? vals_[id].load() : 0.0f; }
+  std::string param_text(uint32_t id, float v) const override {
+    char b[32];
+    if (id == 0) std::snprintf(b, sizeof b, "%.1f ms", double(v) * double(v) * 250.0);
+    else if (id == 1) std::snprintf(b, sizeof b, "%.2f s", 0.1 + double(v) * 9.9);
+    else std::snprintf(b, sizeof b, "%.0f %%", double(v) * 100.0);
+    return b;
+  }
+
+ private:
+  std::array<std::atomic<float>, 3> vals_{{{0.3f}, {0.5f}, {0.3f}}};
+};
 class DemoProcessor : public host::Processor {
  public:
   DemoProcessor(std::string name, double us, uint32_t lat) : name_(std::move(name)), us_(us), delay_(lat) {}
@@ -193,12 +260,16 @@ std::vector<mixer::CatalogEntry> demo_catalog() {
   std::vector<mixer::CatalogEntry> out;
   for (const auto& s : kSpecs) out.push_back({s.id, s.name, "Demo", {}, {}});
   out.push_back({"demo:tune", "Demo Tune", "Demo", {}, {}});
+  out.push_back({"demo:delay", "Demo Delay", "Demo", {}, {}});
+  out.push_back({"demo:hall", "Demo Hall", "Demo", {}, {}});
   out.push_back({"demo:ssl", "Demo SSLChannel", "Demo", {}, {}});
   return out;
 }
 
 std::unique_ptr<host::Processor> create_demo(const std::string& id) {
   if (id == "demo:tune") return std::make_unique<DemoTune>();
+  if (id == "demo:delay") return std::make_unique<DemoDelay>();
+  if (id == "demo:hall") return std::make_unique<DemoHall>();
   if (id == "demo:ssl") return std::make_unique<DemoSsl>();
   for (const auto& s : kSpecs) {
     if (id == s.id) return std::make_unique<DemoProcessor>(s.name, s.us, s.lat);

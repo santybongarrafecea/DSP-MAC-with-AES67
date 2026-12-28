@@ -50,6 +50,9 @@ class Processor {
   // parámetros): bytes opacos. Fuera del hilo de audio. false si no lo soporta.
   virtual bool get_state(std::string& /*blob*/) const { return false; }
   virtual bool set_state(const std::string& /*blob*/) { return false; }
+  // Tempo del proyecto (BPM), para los plugins que se sincronizan con el host ("Host", "Sync").
+  // Se puede llamar en cualquier momento, desde el hilo de control.
+  virtual void set_tempo(double /*bpm*/) {}
   virtual NativeKind native_kind() const { return NativeKind::None; }
   virtual void* native_handle() const { return nullptr; }  // AudioUnit o IEditController*
 };
