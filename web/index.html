@@ -81,6 +81,26 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 .fb .fbon.on { background: var(--accent); }
 .fb .fbon.dim { background: var(--btn-off); color: #555; }
 .fb .fbsel { flex: 0 0 24px; min-width: 24px; padding: 0; border: 1px solid var(--dark); border-left: 0; background: var(--btn); font-size: 10px; }
+.fb .fbview { flex: 0 0 24px; min-width: 24px; padding: 0; border: 1px solid var(--dark); border-left: 0; background: var(--btn); }
+.fb .fbview svg { display: block; width: 16px; height: 14px; margin: auto; }
+.fb.loaded .fbon { padding: 2px 1px; font-size: 10px; }
+/* Vista del de-feedback: espectro en vivo, voz abierta o cerrada y lo que se atenúa. */
+.dialog.fbv { width: min(960px, 96vw); max-height: 94vh; overflow: auto; }
+.fbv .top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; }
+.fbv .voz { display: flex; align-items: center; gap: 8px; min-width: 150px; height: 36px; padding: 0 12px; border: 1px solid var(--dark); background: var(--btn-off); font-weight: 700; letter-spacing: .05em; }
+.fbv .voz i { width: 12px; height: 12px; border: 1px solid var(--dark); background: var(--meter-bg); }
+.fbv .voz.on { background: #8fd17a; }
+.fbv .voz.on i { background: #fff; }
+.fbv .top .hbtn { height: 36px; font-weight: 700; }
+.fbv .top .msg { flex: 1 1 200px; font-size: 11px; color: #222; }
+.fbv canvas { display: block; width: calc(100% - 24px); height: min(420px, 52vh); margin: 0 12px; background: var(--meter-bg); border: 1px solid var(--dark); }
+.fbv .keys { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 12px; font-size: 11px; }
+.fbv .keys span { display: inline-flex; align-items: center; gap: 5px; }
+.fbv .keys i { width: 12px; height: 12px; border: 1px solid var(--dark); }
+.fbv .cuts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 40px; padding: 0 12px 10px; font-size: 12px; }
+.fbv .cuts b { font-size: 11px; margin-right: 4px; }
+.fbv .cuts span { padding: 4px 7px; border: 1px solid var(--dark); background: var(--meter-bg); color: #fff; font-variant-numeric: tabular-nums; }
+.fbv .cuts em { font-style: normal; color: #333; }
 .slot.empty.pitch { font-size: 10px; font-weight: 700; letter-spacing: .05em; }
 /* Una grilla: columnas = canales, filas = secciones. Así cada sección mide lo mismo en
    todos los canales: si un nombre de plugin ocupa dos líneas, esa fila crece en todos. */
@@ -306,17 +326,18 @@ function toast(msg) {
 
 function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-  ws.onopen = () => { document.getElementById('conn').style.display = 'none'; send({ cmd: 'catalog' }); };
+  ws.onopen = () => { document.getElementById('conn').style.display = 'none'; send({ cmd: 'catalog' }); if (fbView) send({ cmd: 'feedback.view', strip: fbView.strip, on: true }); };
   ws.onclose = () => { document.getElementById('conn').style.display = 'flex'; setTimeout(connect, 1000); };
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (ev) => {
     if (typeof ev.data !== 'string') { onFrame(ev.data); return; }
     const m = JSON.parse(ev.data);
-    if (m.type === 'state') { state = m; render(); renderKey(); renderTuneBypass(); renderTempo(); renderShow(); if (pendingToast && !state.show_dirty) { toast(pendingToast); pendingToast = null; } }
+    if (m.type === 'state') { state = m; render(); renderKey(); fbHead(); renderTuneBypass(); renderTempo(); renderShow(); if (pendingToast && !state.show_dirty) { toast(pendingToast); pendingToast = null; } }
     else if (m.type === 'show_data') downloadShow(m);
     else if (m.type === 'key_result') showKeyResults(m.results);
     else if (m.type === 'taps') showTaps(m.items);
     else if (m.type === 'meters') updateMeters(m);
+    else if (m.type === 'feedback_view') fbUpdate(m);
     else if (m.type === 'catalog') { catalog = m.plugins; failedPlugins = m.failed || []; catalogLatencyRate = m.latency_rate || 0; catalogLatencyAt = m.latency_measured_at || 0; if (pickerRedraw) pickerRedraw(); }
     else if (m.type === 'strip_copied') toast('Canal copiado: ' + m.name + '. Clic derecho en el nombre de otro canal para pegarlo.');
     else if (m.type === 'latency_progress') { latScan = m; if (pickerRedraw) pickerRedraw(); if (!m.running) toast('Listo: latencias medidas (' + m.done + ' plugins)'); }
@@ -566,7 +587,16 @@ function feedbackCell(i, s, e) {
   sel.onclick = (ev) => { if (p) feedbackMenu(i, ev.clientX, ev.clientY); else pickPlugin(i, j, null); };
   // El plugin corre aunque esté desactivado, así que su uso de DSP siempre cuenta.
   if (p) e.loads[j] = { node: sel, lat: p.latency, off: false };
-  w.appendChild(b); w.appendChild(sel); c.appendChild(w);
+  w.appendChild(b);
+  if (p && p.id === state.feedback_default) {
+    const v = document.createElement('button');
+    v.className = 'fbview'; v.title = 'Ver el espectro en vivo y lo que está atenuando';
+    v.setAttribute('aria-label', 'Ver el espectro del de-feedback del canal ' + (i + 1));
+    v.innerHTML = '<svg viewBox="0 0 16 14" aria-hidden="true"><path d="M1 12 L4 5 L6 9 L9 2 L12 10 L15 7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+    v.onclick = () => openFbView(i);
+    w.classList.add('loaded'); w.appendChild(v);
+  }
+  w.appendChild(sel); c.appendChild(w);
   return c;
 }
 
@@ -642,7 +672,7 @@ function updateStatus(m) {
 }
 
 // ---- Menús ----
-function closeAll() { paramView = null; document.querySelectorAll('.overlay, .menu').forEach((n) => n.remove()); }
+function closeAll() { paramView = null; if (fbView) { send({ cmd: 'feedback.view', on: false }); fbView = null; } document.querySelectorAll('.overlay, .menu').forEach((n) => n.remove()); }
 function clearBusy() { document.querySelectorAll('.slot.busy').forEach((n) => { n.classList.remove('busy'); n.textContent = '+'; }); }
 
 // ---- Copiar y mover plugins y canales ----
@@ -709,6 +739,7 @@ function slotMenu(i, j, x, y) {
 function feedbackMenu(i, x, y) {
   const j = state.feedback_slot, p = state.strips[i].slots[j];
   const items = [['Elegir otro…', () => pickPlugin(i, j, null)]];
+  if (p.id === state.feedback_default) items.unshift(['Ver espectro en vivo', () => openFbView(i)]);
   if (p.id !== state.feedback_default) items.push(['Abrir ' + p.name, () => openPlugin(i, j)]);
   items.push(['Quitar (libera DSP y latencia)', () => send({ cmd: 'slot.remove', strip: i, slot: j })]);
   showMenu(items, x, y);
@@ -721,6 +752,128 @@ function showMenu(items, x, y) {
   menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 4) + 'px';
   menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 4) + 'px';
   setTimeout(() => document.addEventListener('pointerdown', function h(ev) { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('pointerdown', h); } }), 0);
+}
+
+// ---- Vista del de-feedback ----
+// Se dibuja solo cuando llega un análisis (unas 20 veces por segundo) y solo mientras está abierta.
+let fbView = null;  // {strip, ov, cv, in, out, last}
+const FB_LO = 60, FB_HI = 20000, FB_FLOOR = -90, FB_CUT = 24;
+const FB_COL = { mic: '#6f6f6f', out: '#8fd17a', net: '#f2a541', notch: '#ff6a58' };
+const fbHz = (hz) => hz >= 1000 ? (hz / 1000).toFixed(2).replace('.', ',') + ' kHz' : Math.round(hz) + ' Hz';
+
+function openFbView(i) {
+  closeAll();
+  const ov = document.createElement('div'); ov.className = 'overlay';
+  ov.innerHTML = '<div class="dialog fbv" role="dialog" aria-label="Espectro del de-feedback"><h2></h2>' +
+    '<div class="top"><div class="voz" role="status"><i></i><span>VOZ CERRADA</span></div><button class="hbtn" data-a="on"></button><span class="msg"></span></div>' +
+    '<canvas role="img" aria-label="Espectro en vivo: lo que llega al micrófono, lo que sale y lo que se atenúa"></canvas>' +
+    '<div class="keys"><span><i style="background:' + FB_COL.mic + '"></i>Llega al micrófono</span><span><i style="background:' + FB_COL.out + '"></i>Sale</span>' +
+    '<span><i style="background:' + FB_COL.net + '"></i>Lo que baja la red</span><span><i style="background:' + FB_COL.notch + '"></i>Acople: filtro angosto</span></div>' +
+    '<div class="cuts"></div><div class="actions"><button class="hbtn" data-a="close">Cerrar</button></div></div>';
+  ov.querySelector('[data-a=close]').onclick = closeAll;
+  ov.querySelector('[data-a=on]').onclick = () => {
+    const p = state.strips[i].slots[state.feedback_slot];
+    if (p) send({ cmd: 'slot.bypass', strip: i, slot: state.feedback_slot, value: !p.bypass });
+  };
+  ov.onclick = (ev) => { if (ev.target === ov) closeAll(); };
+  document.body.appendChild(ov);
+  fbView = { strip: i, ov, cv: ov.querySelector('canvas'), in: null, out: null, last: null, cuts: null };
+  fbHead(); fbCuts([]);
+  send({ cmd: 'feedback.view', strip: i, on: true });
+}
+
+// Título, botón y aviso: con cada cambio de estado. Si sacaron el de-feedback, se cierra.
+function fbHead() {
+  if (!fbView) return;
+  const s = state.strips[fbView.strip], p = s && s.slots[state.feedback_slot];
+  if (!p || p.id !== state.feedback_default) { closeAll(); return; }
+  const on = !p.bypass && !s.bypass;
+  fbView.on = on;
+  fbView.ov.querySelector('h2').textContent = 'De-feedback · ' + s.name;
+  const b = fbView.ov.querySelector('[data-a=on]');
+  b.textContent = p.bypass ? 'DESACTIVADO' : 'ACTIVO'; b.classList.toggle('on', !p.bypass);
+  b.setAttribute('aria-pressed', String(!p.bypass)); b.title = p.bypass ? 'Tocá para activarlo' : 'Tocá para desactivarlo';
+  fbView.ov.querySelector('.msg').textContent = on ? '' :
+    (p.bypass ? 'Está desactivado' : 'El canal está en BYPASS') + ': el micrófono pasa sin tocar. El dibujo muestra lo que haría la red.';
+  if (fbView.last) fbUpdate(fbView.last);
+}
+
+function fbCuts(list) {
+  const key = list.map((n) => Math.round(n[0]) + '/' + Math.round(n[1])).join();
+  if (fbView.cuts === key) return;
+  fbView.cuts = key;
+  const c = fbView.ov.querySelector('.cuts'); c.innerHTML = '';
+  const t = document.createElement('b'); t.textContent = 'ACOPLES'; c.appendChild(t);
+  if (!list.length) { const e = document.createElement('em'); e.textContent = 'Ninguno ahora'; c.appendChild(e); }
+  list.forEach((n) => { const x = document.createElement('span'); x.textContent = fbHz(n[0]) + '  −' + Math.abs(Math.round(n[1])) + ' dB'; c.appendChild(x); });
+}
+
+function fbUpdate(m) {
+  if (!fbView || m.strip !== fbView.strip || !m.ok) return;
+  const again = m === fbView.last;  // redibujar lo mismo no hace caer las curvas
+  fbView.last = m;
+  // Sube al instante y cae de a 2,5 dB por cuadro, como los meters.
+  const fall = (old, now) => old && old.length === now.length ? now.map((v, k) => Math.max(v, old[k] - 2.5)) : now;
+  if (!again) { fbView.in = fall(fbView.in, m.in); fbView.out = fall(fbView.out, m.out); }
+  const voz = fbView.ov.querySelector('.voz');
+  voz.classList.toggle('on', m.voice);
+  const txt = m.voice ? 'VOZ ABIERTA' : 'VOZ CERRADA', sp = voz.querySelector('span');
+  if (sp.textContent !== txt) sp.textContent = txt;
+  fbCuts(m.notches);
+  if (!document.hidden) fbDraw(m);
+}
+
+function fbDraw(m) {
+  const cv = fbView.cv, dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  // Arriba, la atenuación (0 a -24 dB, cuelga del borde); abajo, el espectro (0 a -90 dBFS).
+  const L = 34, R = W - 8, T = 20, cutH = Math.round((H - 60) * 0.3), S = T + cutH + 24, B = H - 18;
+  const X = (hz) => L + (R - L) * Math.log(hz / FB_LO) / Math.log(FB_HI / FB_LO);
+  const YC = (db) => T + cutH * Math.min(1, Math.max(0, -db / FB_CUT));
+  const YS = (db) => S + (B - S) * Math.min(1, Math.max(0, db / FB_FLOOR));
+  g.font = '10px -apple-system, "Segoe UI", system-ui, sans-serif';
+  g.lineWidth = 1; g.strokeStyle = '#444'; g.fillStyle = '#bbb'; g.textBaseline = 'middle'; g.textAlign = 'right';
+  const hline = (y, label) => { y = Math.round(y) + .5; g.beginPath(); g.moveTo(L, y); g.lineTo(R, y); g.stroke(); g.fillText(label, L - 5, y); };
+  [0, -12, -24].forEach((d) => hline(YC(d), String(d)));
+  [0, -30, -60, -90].forEach((d) => hline(YS(d), String(d)));
+  g.textAlign = 'center';
+  [[100, '100'], [200, '200'], [500, '500'], [1000, '1k'], [2000, '2k'], [5000, '5k'], [10000, '10k']].forEach(([f, t]) => {
+    const x = Math.round(X(f)) + .5;
+    g.beginPath(); g.moveTo(x, T); g.lineTo(x, T + cutH); g.moveTo(x, S); g.lineTo(x, B); g.stroke();
+    g.fillText(t, x, B + 9);
+  });
+  g.textAlign = 'left';
+  g.fillText('ESPECTRO (dB)', L, S - 9);
+  const xs = m.hz.map(X);
+  const area = (ys, base, color, alpha, line) => {
+    g.beginPath(); g.moveTo(xs[0], base);
+    ys.forEach((y, k) => g.lineTo(xs[k], y));
+    g.lineTo(xs[xs.length - 1], base); g.closePath();
+    g.globalAlpha = alpha; g.fillStyle = color; g.fill(); g.globalAlpha = 1;
+    if (line) { g.beginPath(); ys.forEach((y, k) => k ? g.lineTo(xs[k], y) : g.moveTo(xs[k], y)); g.strokeStyle = color; g.lineWidth = 1.5; g.stroke(); }
+  };
+  area(fbView.in.map(YS), B, FB_COL.mic, 1, false);
+  area(fbView.out.map(YS), B, FB_COL.out, .35, true);
+  // La red, solo donde llega algo: en silencio cierra todo y no quiere decir nada.
+  // Se mira también a los costados, para que no quede un peine entre los armónicos.
+  const w = fbView.in.map((_, k, a) => Math.min(1, Math.max(0, (Math.max(...a.slice(Math.max(0, k - 4), k + 5)) + 85) / 10)));
+  area(m.cut.map((v, k) => YC(v * w[k])), T, FB_COL.net, fbView.on ? .8 : .35, false);
+  // Los filtros angostos, con su frecuencia si entra el texto.
+  let free = 0;
+  g.textAlign = 'center';
+  m.notches.forEach(([hz, db]) => {
+    const x = X(hz);
+    g.fillStyle = FB_COL.notch;
+    g.fillRect(x - 2, T, 4, YC(db) - T);
+    g.globalAlpha = .5; g.fillRect(x - .5, S, 1, B - S); g.globalAlpha = 1;
+    const t = fbHz(hz), half = g.measureText(t).width / 2, c = Math.min(R - half, Math.max(L + half, x));
+    if (c - half > free) { g.fillStyle = '#fff'; g.fillText(t, c, T - 10); free = c + half + 6; }
+  });
+  if (!m.notches.length) { g.fillStyle = '#bbb'; g.textAlign = 'left'; g.fillText('ATENUACIÓN (dB)', L, T - 10); }
 }
 
 function pickPlugin(i, j, btn) {

@@ -222,6 +222,56 @@ void test_notches() {
   CHECK(std::fabs(tone_level(*p, 3, 20) + 20.0f) < 0.2f);
 }
 
+// La vista: espectro, lo que baja la red, los filtros y si la voz está abierta.
+void test_view() {
+  std::string err;
+  host::FeedbackView v;
+  const auto at = [&](const std::vector<float>& x, float hz) {
+    size_t best = 0;
+    for (size_t i = 0; i < v.hz.size(); ++i)
+      if (std::fabs(v.hz[i] - hz) < std::fabs(v.hz[best] - hz)) best = i;
+    return x[best];
+  };
+  const auto noise = [](host::Processor& p, int blocks) {
+    float buf[64];
+    float* io[1] = {buf};
+    for (int b = 0, n = 0; b < blocks; ++b) {
+      for (float& x : buf) x = signal(n++);
+      p.process(io, 1, 64);
+    }
+  };
+  // Red abierta y un tono fijo: entra a -20, sale más bajo, y el filtro está en su lugar.
+  write_model(30.0f);
+  host::configure_defeedback({kModel, 64});
+  auto p = host::create_defeedback(err);
+  CHECK(p && !p->feedback_view(v));  // sin preparar no hay nada
+  CHECK(p->prepare(48000, 64, 1, err) && p->feedback_view(v));
+  CHECK(!v.voice && v.notches.empty() && at(v.in, 3000) < -100);
+  tone_level(*p, 1.5, 0);
+  CHECK(p->feedback_view(v) && v.hz.size() == v.in.size() && v.hz.size() == v.out.size() && v.hz.size() == v.cut.size());
+  CHECK(std::fabs(at(v.in, 3000) + 20) < 1 && at(v.out, 3000) < -38 && at(v.in, 300) < -80);
+  CHECK(v.notches.size() == 1 && std::fabs(v.notches[0].hz - 3000) < 3 && v.notches[0].db < -15);
+  CHECK(std::fabs(at(v.cut, 3000)) < 0.5f && !v.voice);  // un tono solo no es voz
+  noise(*p, 200);
+  CHECK(p->feedback_view(v) && v.voice && v.level > -20);
+  // Red cerrada: la misma señal entra, no sale y la voz figura cerrada.
+  write_model(-30.0f);
+  p = host::create_defeedback(err);
+  CHECK(p && p->prepare(48000, 64, 1, err));
+  noise(*p, 400);
+  CHECK(p->feedback_view(v) && !v.voice && at(v.cut, 1000) < -50 && at(v.in, 1000) > -60 && at(v.out, 1000) < -100);
+
+  // Por el protocolo: el canal que lo tiene y los que no.
+  host::configure_defeedback({kModel, 48});
+  mixer::Mixer m(2, 1, 48000, 64);
+  m.set_catalog(mixer::builtin_catalog());
+  control::MixerApi api(m);
+  CHECK(m.insert(0, mixer::kFeedbackSlot, mixer::kDeFeedbackId, err) && m.insert(1, mixer::kFeedbackSlot, "builtin:gain", err));
+  util::Json j;
+  CHECK(util::Json::parse(api.feedback_message(0), j, err) && j.get("ok").as_bool() && j.get("cut").size() == v.hz.size());
+  for (int s : {1, 7, -1}) CHECK(util::Json::parse(api.feedback_message(s), j, err) && !j.get("ok").as_bool());
+}
+
 // Suma una constante, o calla todo: el resultado depende del orden en que se procesan.
 class Mark : public host::Processor {
  public:
@@ -266,6 +316,7 @@ void test_order() {
 int main() {
   test_processor();
   test_notches();
+  test_view();
   test_order();
   test_slot();
   std::remove(kModel);

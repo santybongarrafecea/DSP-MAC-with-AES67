@@ -180,6 +180,32 @@ std::string MixerApi::meters_message() {
   return j.dump();
 }
 
+std::string MixerApi::feedback_message(int strip) const {
+  Json j = Json::object();
+  j["type"] = "feedback_view";
+  j["strip"] = strip;
+  host::FeedbackView v;
+  const auto p = strip >= 0 && strip < mixer_.strip_count() ? mixer_.processor(strip, mixer::kFeedbackSlot) : nullptr;
+  const bool ok = p && p->feedback_view(v);
+  j["ok"] = ok;
+  if (!ok) return j.dump();
+  const auto list = [](const std::vector<float>& x) {
+    Json a = Json::array();
+    for (float f : x) a.push_back(std::round(double(f) * 10.0) / 10.0);
+    return a;
+  };
+  j["hz"] = list(v.hz);
+  j["in"] = list(v.in);
+  j["out"] = list(v.out);
+  j["cut"] = list(v.cut);
+  Json n = Json::array();
+  for (const auto& x : v.notches) n.push_back(list({x.hz, x.db}));
+  j["notches"] = n;
+  j["voice"] = v.voice;
+  j["level"] = std::round(double(v.level) * 10.0) / 10.0;
+  return j.dump();
+}
+
 std::string MixerApi::catalog_message() const {
   Json j = Json::object();
   j["type"] = "catalog";

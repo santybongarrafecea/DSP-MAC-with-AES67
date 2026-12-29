@@ -597,6 +597,7 @@ int run_app(Edition edition, int argc, char** argv) {
   // ---- Control web ----
   std::mutex views_mu;
   std::map<control::WsServer::ClientId, std::pair<int, int>> views;  // quién mira qué ventana
+  std::map<control::WsServer::ClientId, int> fb_views;  // quién mira el de-feedback de qué canal (con views_mu)
   // Cuando el usuario cierra la ventana de un plugin en la Mac: guardar lo que cambió en ella.
   host::set_editor_closed_callback([&] {
     std::string e;
@@ -728,6 +729,12 @@ int run_app(Edition edition, int argc, char** argv) {
         if (on && reply.empty()) server.broadcast(api.state_message());
         return;
       }
+      if (cmd == "feedback.view") {
+        std::lock_guard<std::mutex> lk(views_mu);
+        if (m.get("on").as_bool(true)) fb_views[id] = m.get("strip").as_int(-1);
+        else fb_views.erase(id);
+        return;
+      }
       if (cmd == "latency.scan" || cmd == "latency.cancel") {
         if (cmd == "latency.cancel") {
           lat_cancel = true;
@@ -806,6 +813,10 @@ int run_app(Edition edition, int argc, char** argv) {
       if (changed) server.broadcast(api.state_message());
     };
     cb.on_close = [&](control::WsServer::ClientId id) {
+      {
+        std::lock_guard<std::mutex> lk(views_mu);
+        fb_views.erase(id);
+      }
       host::run_on_main([&] {
         std::lock_guard<std::mutex> lk(views_mu);
         const auto it = views.find(id);
@@ -821,9 +832,11 @@ int run_app(Edition edition, int argc, char** argv) {
     cb.on_tick = [&]() {
       // Cuadros de las ventanas que alguien está mirando en el navegador.
       std::map<control::WsServer::ClientId, std::pair<int, int>> v;
+      std::map<control::WsServer::ClientId, int> fv;
       {
         std::lock_guard<std::mutex> lk(views_mu);
         v = views;
+        fv = fb_views;
       }
       if (!v.empty()) {
         std::map<std::pair<int, int>, host::EditorFrame> frames;
@@ -847,6 +860,12 @@ int run_app(Edition edition, int argc, char** argv) {
           msg += it->second.jpeg;
           server.send_binary(c, msg);
         }
+      }
+      std::map<int, std::string> fb_msgs;  // un análisis por canal, aunque lo miren varios
+      for (const auto& [c, strip] : fv) {
+        auto& msg = fb_msgs[strip];
+        if (msg.empty()) msg = api.feedback_message(strip);
+        server.send(c, msg);
       }
       if (server.client_count() == 0) {
         api.meters_message();  // igual se leen para que la carga no se acumule

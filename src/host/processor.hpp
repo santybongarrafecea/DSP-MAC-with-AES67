@@ -19,6 +19,21 @@ struct ParamInfo {
   int steps = 0;
 };
 
+// Lo que está haciendo el de-feedback, para dibujarlo. Todo en dB; hz, in, out y cut tienen el
+// mismo largo.
+struct FeedbackView {
+  std::vector<float> hz;   // frecuencias, en escala logarítmica
+  std::vector<float> in;   // espectro que llega del micrófono
+  std::vector<float> out;  // espectro que sale
+  std::vector<float> cut;  // cuánto baja la red en cada frecuencia (0 o negativo)
+  struct Notch {
+    float hz, db;
+  };
+  std::vector<Notch> notches;  // filtros angostos puestos ahora, de grave a agudo
+  float level = -120;          // nivel de lo que la red deja pasar
+  bool voice = false;          // la red está dejando pasar la voz
+};
+
 // Para abrir la ventana propia del plugin (ver host/editor.hpp).
 enum class NativeKind { None, AudioUnit, Vst3Controller };
 
@@ -43,6 +58,8 @@ class Processor {
   // Hilo de audio, antes de process(): si lo que sale se está usando. En el slot de de-feedback el
   // plugin sigue corriendo desactivado; con esto sabe que no tiene que aprender de lo que oye.
   virtual void set_active(bool /*active*/) {}
+  // Hilo de control. false si el plugin no tiene nada que mostrar.
+  virtual bool feedback_view(FeedbackView& /*view*/) { return false; }
   virtual uint32_t latency_samples() const { return 0; }
   virtual std::vector<ParamInfo> params() const { return {}; }
   virtual bool set_param(uint32_t /*id*/, float /*value*/) { return false; }

@@ -271,6 +271,11 @@ neuronal que aísla la voz; con la flecha se elige otro plugin para ese lugar o 
 - Después de la red, filtros angostos bajan las frecuencias que igual acoplan: buscan un tono fijo que
   no se apaga, lo bajan de a 6 dB (hasta 24) y lo sueltan de a poco a los 10 s. No agregan latencia.
   Al desactivar el botón se olvidan los cortes.
+- El botón de la curva (o la flecha, *Ver espectro en vivo*) abre la vista del canal: lo que llega al
+  micrófono y lo que sale, si la voz está abierta o cerrada, cuánto baja la red en cada frecuencia y
+  los acoples que se están filtrando, con su frecuencia y sus dB. "Voz abierta" quiere decir que la
+  red deja pasar al menos un quinto de la zona de la voz (200 Hz a 5 kHz). Solo trabaja mientras está
+  abierta; no agrega latencia.
 - Desactivado sigue corriendo, para que al activarlo actúe enseguida y sin clicks: usa DSP y suma
   latencia hasta que se quita con la flecha. En los canales donde nunca se tocó no gasta nada.
 - Latencia del propio: 64 muestras (1,3 ms) con buffers de placa múltiplos de 64; 112 (2,3 ms)
