@@ -24,6 +24,10 @@
 //   show.import   {name, data}                 guarda el archivo recibido y lo abre
 //   slot.copy     {strip, slot, to_strip, to_slot}   copia el plugin con todo su ajuste
 //   slot.move     {strip, from, to, to_strip?}       entre canales: copia y saca el original
+//   feedback.view {strip, on}   mientras esté en on, el servidor le manda a ese cliente, unas 20 veces
+//                 por segundo, lo que hace el de-feedback propio de ese canal (uno a la vez):
+//                 {"type":"feedback_view", strip, ok, hz:[], in:[], out:[], cut:[], notches:[[hz, db]],
+//                  voice, level}. ok false: ahí no hay un de-feedback que se pueda mostrar
 //   strip.copy    {strip}     guarda el canal (plugins, estéreo, afinación, grupo)
 //   strip.paste   {strip}     lo pega: conserva nombre, entrada y salidas del destino
 //   key.set       {letter:"C".."B", acc:""|"#"|"b", scale:"major"|"minor"|"chromatic"|...}
@@ -84,6 +88,7 @@ class MixerApi {
 
   std::string state_message() const;
   std::string meters_message();
+  std::string feedback_message(int strip) const;  // ver feedback.view
   double process_cpu();
   std::string catalog_message() const;
 
