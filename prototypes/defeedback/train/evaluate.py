@@ -42,6 +42,20 @@ def venue(name, rng, system_ms=8.0):
     return c.normalize_loop(np.concatenate([np.zeros(int(system_ms / 1000 * SR)), h]))
 
 
+def brighter(h, rng):
+    """La misma sala con una bocina y un micrófono con lomas entre 2,5 y 9 kHz: acopla en agudos,
+    que es lo que más pasó en la primera prueba real."""
+    f = np.fft.rfftfreq(4096, 1 / SR) + 1
+    db = np.zeros(len(f))
+    for fc in np.exp(rng.uniform(np.log(2500), np.log(9000), 2)):
+        db += rng.uniform(10, 16) * np.exp(-0.5 * (np.log2(f / fc) / rng.uniform(0.25, 0.5)) ** 2)
+    q = np.fft.irfft(db * np.log(10) / 20)
+    q[1:2048] *= 2
+    q[2049:] = 0
+    eq = np.fft.irfft(np.exp(np.fft.rfft(q)))
+    return c.normalize_loop(np.concatenate([np.zeros(c.HOP), c.fftconvolve(h[c.HOP :], eq)[: len(h) - c.HOP]]))
+
+
 def rms(x):
     return float(np.sqrt(np.mean(np.square(x)) + 1e-20))
 

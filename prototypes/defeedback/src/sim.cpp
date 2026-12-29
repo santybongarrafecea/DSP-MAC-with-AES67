@@ -1,6 +1,7 @@
 // Simulador del lazo micrófono -> proceso -> PA -> sala -> micrófono, muestra por muestra
 // de verdad (en bloques de 64). Biblioteca C para usar desde Python con ctypes.
 #include "defeedback.hpp"
+#include "notches.hpp"
 
 using namespace defeedback;
 
@@ -45,9 +46,21 @@ class Convolver {
   std::vector<float> in_;
   std::vector<cpx> H_, X_;
 };
+bool g_notches = false;
+NotchTuning g_tuning;
+int g_fired = 0;
 }  // namespace
 
 extern "C" {
+
+// Filtros de acople después del proceso, para las llamadas que sigan. v: valores de NotchTuning
+// en orden (null = los de fábrica).
+void df_notches(int on, const float* v) {
+  g_notches = on, g_tuning = {};
+  if (v)
+    g_tuning = {v[0], v[1], v[2], v[3], int(v[4]), int(v[5]), v[6], v[7], v[8], v[9], v[10], v[11]};
+}
+int df_fired() { return g_fired; }  // cuántas veces actuaron en la última llamada
 
 void* df_load(const char* path) {
   auto* m = new Model;
@@ -69,10 +82,12 @@ void df_closed_loop(void* model, const float* voice, const float* bleed, int n, 
   Convolver room(h, hlen);
   Processor* p = model ? new Processor(*static_cast<Model*>(model)) : nullptr;
   if (p) p->set_strength(low, high);
+  Notches<RealFft> notch(g_tuning);
   float fb[kHop] = {}, x[kHop];
   for (int t = 0; t + kHop <= n; t += kHop) {
     for (int i = 0; i < kHop; ++i) mic[t + i] = x[i] = voice[t + i] + bleed[t + i] + fb[i];
     if (p) p->process(x);
+    if (g_notches) notch.process(x, kHop);
     for (int i = 0; i < kHop; ++i) {
       float v = x[i] * gain[t + i];
       if (limit > 0) v = limit * std::tanh(v / limit);
@@ -80,6 +95,7 @@ void df_closed_loop(void* model, const float* voice, const float* bleed, int n, 
     }
     room.run(out + t, fb);
   }
+  g_fired = notch.fired();
   delete p;
 }
 
@@ -87,10 +103,13 @@ void df_closed_loop(void* model, const float* voice, const float* bleed, int n, 
 void df_process(void* model, const float* in, int n, float low, float high, float* out) {
   Processor p(*static_cast<Model*>(model));
   p.set_strength(low, high);
+  Notches<RealFft> notch(g_tuning);
   for (int t = 0; t + kHop <= n; t += kHop) {
     std::copy(in + t, in + t + kHop, out + t);
     p.process(out + t);
+    if (g_notches) notch.process(out + t, kHop);
   }
+  g_fired = notch.fired();
 }
 void df_convolve(const float* in, int n, const float* h, int hlen, float* out) {
   Convolver c(h, hlen);

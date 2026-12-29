@@ -21,6 +21,7 @@ def lib():
         _lib.df_free.argtypes = [C.c_void_p]
         _lib.df_closed_loop.argtypes = [C.c_void_p, F, F, C.c_int, F, C.c_int, F, C.c_float, C.c_float,
                                         C.c_float, F, F]
+        _lib.df_notches.argtypes = [C.c_int, F]
         _lib.df_process.argtypes = [C.c_void_p, F, C.c_int, C.c_float, C.c_float, F]
     return _lib
 
