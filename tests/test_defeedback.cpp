@@ -39,7 +39,12 @@ void write_model(float bias) {
   std::fclose(f);
 }
 
-float signal(int i) { return 0.3f * std::sin(0.031f * float(i)) + 0.2f * std::sin(0.27f * float(i)); }
+// Ruido repetible: sin tonos fijos, que los filtros de acople bajarían.
+float signal(int i) {
+  uint32_t x = uint32_t(i) * 2654435761u;
+  x ^= x >> 15, x *= 2246822519u, x ^= x >> 13;
+  return 0.4f * (float(x >> 8) / 8388608.0f - 1.0f);
+}
 
 // Pasa 9600 muestras por el procesador en los bloques dados y mide el error contra la entrada
 // demorada lo que declara.
@@ -171,6 +176,52 @@ void test_slot() {
   CHECK(!m.info()[1].slots[size_t(fb)].used);
 }
 
+// Nivel (dB) de un tono de 3 kHz a -20 dBFS después de `seconds`, medido en los últimos 50 ms.
+// cents: vibrato a 5,5 Hz.
+float tone_level(host::Processor& p, double seconds, double cents) {
+  const int blocks = int(seconds * 48000 / 64);
+  static double phase = 0;
+  double sum = 0;
+  float buf[64];
+  float* io[1] = {buf};
+  for (int b = 0; b < blocks; ++b) {
+    for (int i = 0; i < 64; ++i) {
+      const double t = (b * 64 + i) / 48000.0;
+      const double hz = 3000 * std::pow(2.0, cents / 1200 * std::sin(2 * 3.14159265358979 * 5.5 * t));
+      phase += 2 * 3.14159265358979 * hz / 48000;
+      buf[i] = 0.1f * float(std::sin(phase));
+    }
+    p.process(io, 1, 64);
+    if (b >= blocks - 37)
+      for (float v : buf) sum += double(v) * v;
+  }
+  return float(10 * std::log10(2 * sum / (37 * 64) + 1e-12));
+}
+
+// Los filtros después de la red (acá, una red que deja pasar todo).
+void test_notches() {
+  write_model(30.0f);
+  host::configure_defeedback({kModel, 64});
+  std::string err;
+  auto make = [&] {
+    auto p = host::create_defeedback(err);
+    CHECK(p && p->prepare(48000, 64, 1, err));
+    return p;
+  };
+  auto p = make();
+  CHECK(p->latency_samples() == 64);
+  CHECK(tone_level(*p, 1.5, 0) < -40.0f);  // tono fijo: 20 dB menos o más
+  // Desactivado no filtra, y al volver arranca sin los cortes de antes.
+  p->set_active(false);
+  CHECK(std::fabs(tone_level(*p, 1.5, 0) + 20.0f) < 0.2f);
+  p->set_active(true);
+  CHECK(std::fabs(tone_level(*p, 0.1, 0) + 20.0f) < 0.2f);
+  CHECK(tone_level(*p, 1.5, 0) < -40.0f);
+  // Una nota con vibrato no se toca.
+  p = make();
+  CHECK(std::fabs(tone_level(*p, 3, 20) + 20.0f) < 0.2f);
+}
+
 // Suma una constante, o calla todo: el resultado depende del orden en que se procesan.
 class Mark : public host::Processor {
  public:
@@ -214,6 +265,7 @@ void test_order() {
 
 int main() {
   test_processor();
+  test_notches();
   test_order();
   test_slot();
   std::remove(kModel);

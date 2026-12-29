@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "dsp/defeedback.hpp"
+#include "dsp/notches.hpp"
 
 namespace dspaes::host {
 namespace {
@@ -58,19 +59,37 @@ class DeFeedbackProcessor : public Processor {
     for (int c = 0; c < n; ++c) run(*channels_[size_t(c)], io[c], frames);
   }
 
+  void set_active(bool active) override { active_ = active; }
   uint32_t latency_samples() const override { return latency_; }
 
  private:
   struct Channel {
     explicit Channel(const defeedback::Model& m) : net(m) {}
     defeedback::Processor net;
+    // Después de la red, filtros angostos para las frecuencias que igual acoplan.
+    defeedback::Notches<defeedback::RealFft> notches;
+    bool notching = false;
+    bool odd = false;  // bloque impar: en esos la red no calcula
     float in[kHop] = {};
     uint32_t filled = 0;     // muestras juntadas en `in`
     std::vector<float> out;  // muestras listas: out[0 .. ready)
     uint32_t ready = 0;
   };
 
-  static void run(Channel& ch, float* io, uint32_t frames) {
+  // Desactivado, los filtros paran y olvidan sus cortes: al volver a activar se arranca limpio.
+  // Arrancan siempre en un bloque par, así su análisis (cada 8 bloques) cae en uno impar y no se
+  // junta con el cálculo de la red.
+  void notch(Channel& ch) {
+    if (!active_ && ch.notching) {
+      ch.notches.reset();
+      ch.notching = false;
+    }
+    if (active_ && !ch.odd) ch.notching = true;
+    if (ch.notching) ch.notches.process(ch.in, int(kHop));
+    ch.odd = !ch.odd;
+  }
+
+  void run(Channel& ch, float* io, uint32_t frames) {
     for (uint32_t pos = 0; pos < frames;) {
       const uint32_t n = std::min(frames - pos, kHop - ch.filled);
       copy_finite(io + pos, ch.in + ch.filled, n);
@@ -78,6 +97,7 @@ class DeFeedbackProcessor : public Processor {
       pos += n;
       if (ch.filled < kHop) break;
       ch.net.process(ch.in);
+      notch(ch);
       ch.filled = 0;
       if (ch.ready + kHop <= ch.out.size()) {
         std::memcpy(ch.out.data() + ch.ready, ch.in, sizeof ch.in);
@@ -97,6 +117,7 @@ class DeFeedbackProcessor : public Processor {
   std::shared_ptr<const defeedback::Model> model_;
   uint32_t extra_;
   uint32_t latency_ = 0;
+  bool active_ = true;
   std::vector<std::unique_ptr<Channel>> channels_;
 };
 

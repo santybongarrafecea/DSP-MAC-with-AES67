@@ -40,6 +40,9 @@ class Processor {
   }
   // Hilo de audio. Procesa en el lugar: io[c][i].
   virtual void process(float* const* io, int channels, uint32_t frames) = 0;
+  // Hilo de audio, antes de process(): si lo que sale se está usando. En el slot de de-feedback el
+  // plugin sigue corriendo desactivado; con esto sabe que no tiene que aprender de lo que oye.
+  virtual void set_active(bool /*active*/) {}
   virtual uint32_t latency_samples() const { return 0; }
   virtual std::vector<ParamInfo> params() const { return {}; }
   virtual bool set_param(uint32_t /*id*/, float /*value*/) { return false; }
