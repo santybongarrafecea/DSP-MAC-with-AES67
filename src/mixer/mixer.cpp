@@ -616,15 +616,16 @@ void Mixer::process_feedback(StripCtl& c, Graph::Slot& sl, bool on, float* const
   float* dry[2] = {dry_[0].data(), dry_[1].data()};
   for (int k = 0; k < channels; ++k) std::copy(io[k], io[k] + frames, dry[k]);
   if (sl.byp) sl.byp->process(dry, channels, frames);  // misma latencia que el plugin
-  const auto t0 = std::chrono::steady_clock::now();
-  sl.proc->process(io, channels, frames);
-  const auto t1 = std::chrono::steady_clock::now();
-  c.slots[size_t(kFeedbackSlot)].ns.fetch_add(
-      uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()), std::memory_order_relaxed);
   if (c.fb_proc != sl.proc.get()) {
     c.fb_proc = sl.proc.get();
     c.fb_mix = 0.0f;
   }
+  const auto t0 = std::chrono::steady_clock::now();
+  sl.proc->set_active(on || c.fb_mix > 0.0f);  // al apagar, hasta que termina el fundido
+  sl.proc->process(io, channels, frames);
+  const auto t1 = std::chrono::steady_clock::now();
+  c.slots[size_t(kFeedbackSlot)].ns.fetch_add(
+      uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()), std::memory_order_relaxed);
   const float target = on ? 1.0f : 0.0f;
   const float step = 1.0f / (0.010f * float(rate_));  // 10 ms
   float mix = c.fb_mix;

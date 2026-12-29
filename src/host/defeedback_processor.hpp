@@ -1,4 +1,5 @@
-// De-feedback propio: la red de src/dsp/defeedback.hpp como procesador del mixer. No tiene
+// De-feedback propio: la red de src/dsp/defeedback.hpp, que aísla la voz, y después los filtros
+// angostos de src/dsp/notches.hpp, que bajan las frecuencias que igual acoplan. No tiene
 // parámetros: se activa o se desactiva con el botón del principio de la cadena.
 //
 // El modelo entrenado no está en el repositorio (los datos son de uso no comercial): se lee de un

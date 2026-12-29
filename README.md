@@ -268,6 +268,9 @@ procesa primero, antes de la afinación y de los 8 slots: así recibe el micróf
 recorta las colas de reverbs y delays. No tiene parámetros. La primera vez carga el propio, una red
 neuronal que aísla la voz; con la flecha se elige otro plugin para ese lugar o se quita.
 
+- Después de la red, filtros angostos bajan las frecuencias que igual acoplan: buscan un tono fijo que
+  no se apaga, lo bajan de a 6 dB (hasta 24) y lo sueltan de a poco a los 10 s. No agregan latencia.
+  Al desactivar el botón se olvidan los cortes.
 - Desactivado sigue corriendo, para que al activarlo actúe enseguida y sin clicks: usa DSP y suma
   latencia hasta que se quita con la flecha. En los canales donde nunca se tocó no gasta nada.
 - Latencia del propio: 64 muestras (1,3 ms) con buffers de placa múltiplos de 64; 112 (2,3 ms)
