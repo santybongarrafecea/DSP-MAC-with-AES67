@@ -31,7 +31,7 @@ struct NotchTuning {
 template <class RealFft>
 class Notches {
  public:
-  static constexpr int kN = 4096, kStep = 512, kMax = 12, kTracks = 24;
+  static constexpr int kN = 4096, kStep = 512, kMax = 20, kTracks = 24;
 
   explicit Notches(NotchTuning t = {}) : t_(t), fft_(kN), ring_(kN, 0.0f), win_(kN), buf_(kN), spec_(kN / 2 + 1), db_(kN / 2 + 1) {
     for (int n = 0; n < kN; ++n) win_[n] = 0.5f - 0.5f * float(std::cos(2 * M_PI * (n + 0.5) / kN));
@@ -45,6 +45,14 @@ class Notches {
     for (int i = 0; i < n; ++i) ring_[size_t(pos_ + i)] = io[i];
     pos_ = (pos_ + n) % kN;
     if (pos_ % kStep == 0) analyze();
+  }
+
+  // Olvida los cortes y lo escuchado. Tampoco reserva memoria.
+  void reset() {
+    std::fill(ring_.begin(), ring_.end(), 0.0f);
+    std::fill(f_, f_ + kMax, Filter{});
+    std::fill(tr_, tr_ + kTracks, Track{});
+    pos_ = 0;
   }
 
   struct Active { float hz, db; };
@@ -164,8 +172,12 @@ class Notches {
     if (!best) {
       for (auto& f : f_)
         if (!f.on) best = &f;
-      if (!best)  // no quedan: se reusa el que menos hace
-        best = &*std::max_element(f_, f_ + kMax, [](const Filter& a, const Filter& b) { return a.target < b.target; });
+      if (!best) {
+        // No quedan: se va soltando el que menos hace, sin salto. Si el pico sigue, en el próximo
+        // aviso ya hay lugar.
+        std::max_element(f_, f_ + kMax, [](const Filter& a, const Filter& b) { return a.target < b.target; })->target = 0;
+        return;
+      }
       *best = {};
       best->on = true, best->hz = hz;
     }
